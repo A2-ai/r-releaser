@@ -25,7 +25,8 @@
   "homepage": "https://github.com/A2-ai/r-releaser#readme",
   "devDependencies": {
     "@vercel/ncc": "^0.38.3",
-    "vitest": "^3.2.4"
+    "vitest": "^3.2.4",
+    "yaml": "^2.9.1"
   },
   "allowScripts": {
     "esbuild@0.28.1": true

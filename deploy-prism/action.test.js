@@ -1,32 +1,15 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { parse } from 'yaml';
-import { runAgainstStub } from '../upload-prism/stub-prism.js';
+import { runAgainstStub, hasTools, stepEnv } from '../upload-prism/stub-prism.js';
 
 const actionDir = import.meta.dirname;
 const action = parse(fs.readFileSync(path.join(actionDir, 'action.yml'), 'utf8'));
 const uploadStep = action.runs.steps.find(step => step.id === 'upload');
 
-const toolsAvailable = ['bash', 'curl', 'jq'].every(tool => {
-    try {
-        execFileSync('sh', ['-c', `command -v ${tool}`], { stdio: 'pipe' });
-        return true;
-    } catch {
-        return false;
-    }
-});
-
-// The step's env as the runner would build it: each `${{ inputs.x }}` becomes
-// that input's value and anything else is passed through as written.
-function stepEnv(inputs) {
-    return Object.fromEntries(Object.entries(uploadStep.env).map(([name, value]) => {
-        const input = value.match(/^\$\{\{ inputs\.(\w+) \}\}$/);
-        return [name, input ? inputs[input[1]] : value];
-    }));
-}
+const toolsAvailable = hasTools('bash', 'curl', 'jq');
 
 let runnerTemp;
 beforeEach(() => {
@@ -64,7 +47,7 @@ describe.skipIf(!toolsAvailable)('deploy-prism upload step', () => {
         const result = await runAgainstStub({
             argv: ['bash', '--noprofile', '--norc', '-e', '-o', 'pipefail', script],
             env: {
-                ...stepEnv({
+                ...stepEnv(uploadStep, {
                     prism_api_url: '{API}',
                     auth_token: 'input-token',
                     retry_count: '2',

@@ -8,7 +8,20 @@ const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
+
+function hasTools(...names) {
+    return names.every(name => spawnSync('sh', ['-c', `command -v ${name}`]).status === 0);
+}
+
+// A composite step's env as the runner would build it: each `${{ inputs.x }}`
+// becomes that input's value and anything else is passed through as written.
+function stepEnv(step, inputs) {
+    return Object.fromEntries(Object.entries(step.env).map(([name, value]) => {
+        const input = value.match(/^\$\{\{ inputs\.(\w+) \}\}$/);
+        return [name, input ? inputs[input[1]] : value];
+    }));
+}
 
 function listen(server) {
     return new Promise(resolve => server.listen(0, '127.0.0.1', () => resolve(server.address().port)));
@@ -35,8 +48,11 @@ function parseOutputs(text) {
 // argv: the command to run. env: added to the script's environment, with
 // {API} replaced by the stub's base URL. respond(request, index) returns
 // { status, body } for the index-th request, or { drop: true } to close the
-// connection without answering.
-async function runAgainstStub({ argv, env = {}, respond = () => ({ status: 200 }) }) {
+// connection without answering. tools: { name: body } puts a shell script in
+// front of each named tool; the body runs with the tool's arguments, "$REAL"
+// is the tool it stands in for and "$0.calls" is a file it may count its calls
+// in. A body that does not exit hands over to the real tool.
+async function runAgainstStub({ argv, env = {}, respond = () => ({ status: 200 }), tools = {} }) {
     const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'stub-prism-'));
     const requests = [];
     const server = http.createServer((req, res) => {
@@ -70,6 +86,10 @@ async function runAgainstStub({ argv, env = {}, respond = () => ({ status: 200 }
         fs.mkdirSync(bin);
         fs.writeFileSync(path.join(bin, 'sleep'), `#!/bin/sh\necho "$1" >> '${sleepLog}'\n`, { mode: 0o755 });
         fs.writeFileSync(sleepLog, '');
+        for (const [name, body] of Object.entries(tools)) {
+            const real = spawnSync('sh', ['-c', `command -v ${name}`], { encoding: 'utf8' }).stdout.trim();
+            fs.writeFileSync(path.join(bin, name), `#!/bin/sh\nREAL='${real}'\n${body}\nexec "$REAL" "$@"\n`, { mode: 0o755 });
+        }
         fs.writeFileSync(outputFile, '');
 
         const resolved = Object.fromEntries(
@@ -101,4 +121,4 @@ async function runAgainstStub({ argv, env = {}, respond = () => ({ status: 200 }
     }
 }
 
-module.exports = { runAgainstStub };
+module.exports = { runAgainstStub, hasTools, stepEnv };

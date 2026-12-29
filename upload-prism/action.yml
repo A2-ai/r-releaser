@@ -1,0 +1,79 @@
+name: 'r-releaser prism upload'
+description: 'Uploads a directory prepared by prepare-prism to PRISM, after checking it against its prepared inventory'
+
+inputs:
+  prism_api_url:
+    description: 'Base URL of the PRISM API'
+    required: true
+  auth_token:
+    description: 'Bearer token for authenticating with PRISM'
+    required: true
+  prepared_dir:
+    description: >-
+      Directory written by prepare-prism. It must directly hold prepared-inventory.json,
+      manifest.json and the files the inventory names, and nothing else.
+    required: true
+  package_name:
+    description: 'Package name for logging (defaults to repository name)'
+    required: false
+    default: ''
+  retry_count:
+    description: 'Maximum number of upload attempts per file'
+    required: false
+    default: '3'
+  no_sys_deps:
+    description: >-
+      If true, declare this package's linux binaries portable across distros and send
+      ?no_sys_deps=true on their POST. Applied only to linux binary uploads whose
+      inventory entry records no_sys_deps=true from build-bin's portability verifier
+      (https://github.com/A2-ai/r-releaser/blob/main/docs/portability-contract.md);
+      an entry recording false or lacking the field
+      warns and uploads unflagged. Source and non-linux binaries are never flagged.
+    required: false
+    default: 'false'
+  force:
+    description: >-
+      If true, send ?force=true alongside ?no_sys_deps=true on linux binary POSTs,
+      bypassing the covered_by_existing 409 a lower-glibc no_sys_deps archive would
+      otherwise trigger. The API only accepts force together with no_sys_deps, so this
+      input has no effect unless no_sys_deps is also true.
+    required: false
+    default: 'false'
+
+outputs:
+  uploaded-count:
+    description: 'Number of successfully uploaded assets'
+    value: ${{ steps.upload.outputs.uploaded-count }}
+  failed-count:
+    description: 'Number of failed asset uploads'
+    value: ${{ steps.upload.outputs.failed-count }}
+  uploaded-assets:
+    description: 'JSON array of successfully uploaded asset filenames'
+    value: ${{ steps.upload.outputs.uploaded-assets }}
+
+runs:
+  using: 'composite'
+  steps:
+    - id: mask
+      name: Mask sensitive inputs
+      shell: bash
+      env:
+        AUTH_TOKEN: ${{ inputs.auth_token }}
+      run: |
+        echo "::add-mask::${AUTH_TOKEN}"
+
+    - id: upload
+      name: Upload prepared assets to PRISM
+      shell: bash
+      env:
+        PRISM_API_URL: ${{ inputs.prism_api_url }}
+        AUTH_TOKEN: ${{ inputs.auth_token }}
+        UPLOAD_DIR: ${{ inputs.prepared_dir }}
+        RETRY_COUNT: ${{ inputs.retry_count }}
+        PACKAGE_NAME: ${{ inputs.package_name }}
+        NO_SYS_DEPS: ${{ inputs.no_sys_deps }}
+        FORCE: ${{ inputs.force }}
+        UPLOAD_MODE: inventory
+      run: |
+        set -euo pipefail
+        bash "${GITHUB_ACTION_PATH}/upload.sh"

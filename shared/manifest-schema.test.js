@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { validateManifest } from './manifest-schema.js';
+import schema from './schemas/manifest.schema.json';
 
 const VALID = {
     'pkg_1.0.0.tar.gz': {
@@ -24,6 +25,11 @@ const VALID = {
     },
 };
 
+const DOCS = { package: 'pkg', version: '1.0.0', type: 'docs' };
+
+const UNSAFE_KEYS = ['', '-rf.tar.gz', '.hidden.tar.gz', '..', 'dir/pkg.tar.gz', '/pkg.tar.gz', 'dir\\pkg.zip', 'pkg\n.tar.gz', 'pkg\x7f.tar.gz'];
+const RESERVED_KEYS = ['manifest.json', 'prepared-inventory.json'];
+
 describe('validateManifest', () => {
     it('accepts a valid manifest', () => {
         expect(validateManifest(VALID)).toEqual([]);
@@ -36,18 +42,18 @@ describe('validateManifest', () => {
 
     it('requires package and version', () => {
         const errors = validateManifest({ 'x.tar.gz': { type: 'source', needs_compilation: true } });
-        expect(errors.join('\n')).toContain('"package" must be a non-empty string');
-        expect(errors.join('\n')).toContain('"version" must be a non-empty string');
+        expect(errors.join('\n')).toContain('"package" must be an R package name');
+        expect(errors.join('\n')).toContain('"version" must be an R package version');
     });
 
     it('rejects unknown or missing type', () => {
-        const errors = validateManifest({ 'x.tar.gz': { package: 'x', version: '1', type: 'sauce' } });
+        const errors = validateManifest({ 'x.tar.gz': { package: 'pkg', version: '1.0.0', type: 'sauce' } });
         expect(errors.join('\n')).toContain('"type" must be "source", "binary" or "docs"');
     });
 
     it('requires binary platform fields and string linked_to versions', () => {
         const errors = validateManifest({
-            'x.tar.gz': { package: 'x', version: '1', type: 'binary', linked_to: { Rcpp: 1.0 } },
+            'x.tar.gz': { package: 'pkg', version: '1.0.0', type: 'binary', linked_to: { Rcpp: 1.0 } },
         });
         const joined = errors.join('\n');
         for (const key of ['os', 'os_codename', 'arch', 'r_version']) {
@@ -81,7 +87,7 @@ describe('validateManifest', () => {
 
     it('rejects non-scalar source metadata', () => {
         const errors = validateManifest({
-            'x.tar.gz': { package: 'x', version: '1', type: 'source', needs_compilation: true, extra: { nested: true } },
+            'x.tar.gz': { package: 'pkg', version: '1.0.0', type: 'source', needs_compilation: true, extra: { nested: true } },
         });
         expect(errors.join('\n')).toContain('metadata field "extra"');
     });
@@ -94,8 +100,8 @@ describe('validateManifest', () => {
 
     it('requires package and version on docs entries', () => {
         const errors = validateManifest({ 'pkg_docs.tar.gz': { type: 'docs' } });
-        expect(errors.join('\n')).toContain('"package" must be a non-empty string');
-        expect(errors.join('\n')).toContain('"version" must be a non-empty string');
+        expect(errors.join('\n')).toContain('"package" must be an R package name');
+        expect(errors.join('\n')).toContain('"version" must be an R package version');
     });
 
     it('rejects non-scalar docs metadata', () => {
@@ -104,4 +110,94 @@ describe('validateManifest', () => {
         });
         expect(errors.join('\n')).toContain('metadata field "extra"');
     });
+
+    it.each([
+        'pkg_1.0.0.tar.gz',
+        'pkg_0.0.0.9003.tar.gz',
+        'pkg_1.0-3_linux_ubuntu22_x64_4.4.tar.gz',
+        'my.pkg_1.0.0_macos_arm64_4.5.tgz',
+        'pkg_1.0.0_windows_x64_4.5.zip',
+        'pkg_1.0.0_docs.tar.gz',
+    ])('accepts the asset name %s', key => {
+        expect(validateManifest({ [key]: DOCS })).toEqual([]);
+    });
+
+    it.each(UNSAFE_KEYS)('rejects the key %j', key => {
+        expect(validateManifest({ [key]: DOCS }).join('\n')).toContain('key must be a bare file name');
+    });
+
+    it.each(RESERVED_KEYS)('rejects the reserved name %s as an asset key', key => {
+        expect(validateManifest({ [key]: DOCS }).join('\n')).toContain('reserved name');
+    });
+
+    it.each(['pkg', 'my.pkg', 'A1', 'data.table'])('accepts the package name %s', name => {
+        expect(validateManifest({ 'a.tar.gz': { ...DOCS, package: name } })).toEqual([]);
+    });
+
+    it.each(['', 'x', '1pkg', 'pkg.', '.pkg', 'my-pkg', 'my_pkg', '../pkg', 'pkg/sub', 'pkg\n'])(
+        'rejects the package name %j',
+        name => {
+            expect(validateManifest({ 'a.tar.gz': { ...DOCS, package: name } }).join('\n'))
+                .toContain('"package" must be an R package name');
+        }
+    );
+
+    it.each(['1.0', '1.2.3', '0.0.0.9000', '0.0.0.9003', '1.0-3'])('accepts the version %s', version => {
+        expect(validateManifest({ 'a.tar.gz': { ...DOCS, version } })).toEqual([]);
+    });
+
+    it.each(['', '1', '1.', '.1', '1..0', 'v1.0.0', '1.0.0-rc1', '1.0/..', '1.0\n'])(
+        'rejects the version %j',
+        version => {
+            expect(validateManifest({ 'a.tar.gz': { ...DOCS, version } }).join('\n'))
+                .toContain('"version" must be an R package version');
+        }
+    );
+});
+
+// The schema is documentation with no validator behind it, so these evaluate
+// the keywords it uses for keys, package and version directly.
+describe('manifest.schema.json', () => {
+    const { pattern, not } = schema.propertyNames;
+    const schemaAcceptsKey = key => new RegExp(pattern).test(key) && !not.enum.includes(key);
+    const runtimeAccepts = manifest => validateManifest(manifest).length === 0;
+
+    it.each(RESERVED_KEYS)('rejects the reserved name %s as an asset key', key => {
+        expect(new RegExp(pattern).test(key)).toBe(true);
+        expect(schemaAcceptsKey(key)).toBe(false);
+    });
+
+    it.each(['pkg_1.0.0.tar.gz', 'pkg_1.0.0_docs.tar.gz', ...UNSAFE_KEYS, ...RESERVED_KEYS])(
+        'agrees with the runtime validator on the key %j',
+        key => {
+            expect(schemaAcceptsKey(key)).toBe(runtimeAccepts({ [key]: DOCS }));
+        }
+    );
+
+    it('constrains keys only through propertyNames pattern and not.enum', () => {
+        expect(Object.keys(schema.propertyNames).sort()).toEqual(['description', 'not', 'pattern']);
+        expect(Object.keys(not)).toEqual(['enum']);
+    });
+
+    it.each(['sourceEntry', 'binaryEntry', 'docsEntry'])('%s takes package and version from the shared rules', name => {
+        const { properties } = schema.definitions[name];
+        expect(properties.package).toEqual({ $ref: '#/definitions/packageName' });
+        expect(properties.version).toEqual({ $ref: '#/definitions/packageVersion' });
+    });
+
+    it.each(['pkg', 'my.pkg', 'x', 'pkg.', '../pkg', 'my-pkg', 'pkg\n'])(
+        'agrees with the runtime validator on the package name %j',
+        name => {
+            expect(new RegExp(schema.definitions.packageName.pattern).test(name))
+                .toBe(runtimeAccepts({ 'a.tar.gz': { ...DOCS, package: name } }));
+        }
+    );
+
+    it.each(['1.0', '0.0.0.9003', '1.0-3', '1', '1.0.0-rc1', '1..0', '1.0\n'])(
+        'agrees with the runtime validator on the version %j',
+        version => {
+            expect(new RegExp(schema.definitions.packageVersion.pattern).test(version))
+                .toBe(runtimeAccepts({ 'a.tar.gz': { ...DOCS, version } }));
+        }
+    );
 });

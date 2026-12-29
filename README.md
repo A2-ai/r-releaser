@@ -116,7 +116,7 @@ npm test        # vitest across all packages
 npm run bundle  # rebuild every action's dist/ with ncc — commit the result
 ```
 
-CI enforces tests, up-to-date `dist/` bundles, and actionlint. The JS actions run from their ncc bundles (`dist/index.js`); `deploy-prism/prepare-binaries.js` runs unbundled and therefore must not require anything outside `node:` builtins and `../shared`.
+CI enforces tests, up-to-date `dist/` bundles, and actionlint. The JS actions run from their ncc bundles (`dist/index.js`); `prepare-prism/prepare-binaries.js` runs unbundled and therefore must not require anything outside `node:` builtins and `../shared`.
 
 ## Versioning
 

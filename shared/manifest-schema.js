@@ -8,9 +8,33 @@ function isPlainObject(value) {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+// A key is used as a file name and as the upload name, so it has to be a bare
+// file name. These two are the files that travel beside the assets.
+const RESERVED_KEYS = ['manifest.json', 'prepared-inventory.json'];
+const KEY_PATTERN = /^[^-./\\\x00-\x1f\x7f][^/\\\x00-\x1f\x7f]*$/;
+
+// R's own rules for a package name and version (tools:::.standard_regexps()).
+// Both become path and URL segments.
+const PACKAGE_PATTERN = /^[A-Za-z][A-Za-z0-9.]*[A-Za-z0-9]$/;
+const VERSION_PATTERN = /^[0-9]+([.-][0-9]+)+$/;
+
 function requireString(entry, key, filename, errors) {
     if (typeof entry[key] !== 'string' || entry[key].length === 0) {
         errors.push(`${filename}: "${key}" must be a non-empty string`);
+    }
+}
+
+function requireMatch(entry, key, pattern, expected, filename, errors) {
+    if (typeof entry[key] !== 'string' || !pattern.test(entry[key])) {
+        errors.push(`${filename}: "${key}" must be ${expected} (got ${JSON.stringify(entry[key])})`);
+    }
+}
+
+function validateKey(filename, errors) {
+    if (RESERVED_KEYS.includes(filename)) {
+        errors.push(`${JSON.stringify(filename)}: reserved name, cannot be an asset`);
+    } else if (!KEY_PATTERN.test(filename)) {
+        errors.push(`${JSON.stringify(filename)}: key must be a bare file name (no path separator or control character, not starting with "-" or ".")`);
     }
 }
 
@@ -20,8 +44,8 @@ function validateEntry(filename, entry, errors) {
         return;
     }
 
-    requireString(entry, 'package', filename, errors);
-    requireString(entry, 'version', filename, errors);
+    requireMatch(entry, 'package', PACKAGE_PATTERN, 'an R package name', filename, errors);
+    requireMatch(entry, 'version', VERSION_PATTERN, 'an R package version like "1.2.3"', filename, errors);
 
     if (entry.type === 'source') {
         if (typeof entry.needs_compilation !== 'boolean') {
@@ -71,6 +95,7 @@ function validateManifest(manifest) {
     }
     const errors = [];
     for (const [filename, entry] of Object.entries(manifest)) {
+        validateKey(filename, errors);
         validateEntry(filename, entry, errors);
     }
     return errors;

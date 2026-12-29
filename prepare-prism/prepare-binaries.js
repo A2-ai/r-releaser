@@ -57,43 +57,170 @@ function getArchiveExtension(filename) {
     return null;
 }
 
+// spawnSync stops a tool after 1 MB of output by default, which the listing of
+// a package with a few thousand files exceeds.
+const MAX_TOOL_OUTPUT = 256 * 1024 * 1024;
+
 function run(cmd, args, opts = {}) {
-    const result = spawnSync(cmd, args, { stdio: 'pipe', encoding: 'utf8', ...opts });
+    const result = spawnSync(cmd, args, { stdio: 'pipe', encoding: 'utf8', maxBuffer: MAX_TOOL_OUTPUT, ...opts });
     if (result.error) {
         throw new Error(`Failed to run ${cmd}: ${result.error.message}`);
     }
     if (result.status !== 0) {
         throw new Error(`${cmd} ${args.join(' ')} exited with ${result.status}:\n${result.stderr}`);
     }
+    return result.stdout;
+}
+
+function isTar(ext) {
+    return ext === '.tar.gz' || ext === '.tgz';
+}
+
+function splitLines(output) {
+    const lines = output.split('\n');
+    if (lines[lines.length - 1] === '') lines.pop();
+    return lines;
+}
+
+// One name per member and one long-format line per member, in the same order,
+// from the tool that will extract the archive.
+function listArchive(archivePath, ext) {
+    if (isTar(ext)) {
+        return {
+            names: splitLines(run('tar', ['-tf', archivePath])),
+            details: splitLines(run('tar', ['-tvf', archivePath])),
+        };
+    }
+    return {
+        names: splitLines(run('unzip', ['-Z', '-1', archivePath])),
+        details: zipMemberLines(splitLines(run('unzip', ['-Z', '-s', archivePath]))),
+    };
+}
+
+// unzip -Z -s wraps the member lines in two header lines and a totals line.
+function zipMemberLines(listing) {
+    if (listing.length < 3
+        || !listing[0].startsWith('Archive: ')
+        || !listing[1].startsWith('Zip file size: ')
+        || !/^\d+ files?, /.test(listing[listing.length - 1])) {
+        throw new Error('unrecognised zip listing');
+    }
+    return listing.slice(2, -1);
+}
+
+// A listing does not show a control character raw: tar prints a backslash
+// escape and unzip prints ^X. A name holding either marker is refused, because
+// the listed name may not be the name that gets extracted. unzip can also take
+// a backslash for a path separator.
+const UNLISTABLE = {
+    tar: { pattern: /[\x00-\x1f\x7f\\]/, problem: 'control character or backslash in name' },
+    zip: { pattern: /[\x00-\x1f\x7f\\^]/, problem: 'control character, backslash or caret in name' },
+};
+
+function memberNameProblem(name, ext) {
+    const unlistable = UNLISTABLE[isTar(ext) ? 'tar' : 'zip'];
+    if (name.length === 0) return 'empty name';
+    if (unlistable.pattern.test(name)) return unlistable.problem;
+    if (name.startsWith('/')) return 'absolute name';
+    const segments = name.split('/');
+    if (segments.includes('..')) return '".." segment in name';
+    if (segments.some(segment => segment.startsWith('-'))) return 'name segment starts with "-"';
+    return null;
+}
+
+// Refuses a listing unless every member is a regular file or directory with a
+// name that stays inside the extraction directory. A detail line is trusted
+// only for its first character and for ending in the member's name.
+function assertSafeListing({ names, details }, ext) {
+    if (names.length !== details.length) {
+        throw new Error('unrecognised archive listing: name and detail lines differ in number');
+    }
+    names.forEach((name, i) => {
+        const detail = details[i];
+        const shown = JSON.stringify(name);
+        if (detail[0] !== '-' && detail[0] !== 'd') {
+            throw new Error(`member ${shown} is not a regular file or directory: ${JSON.stringify(detail)}`);
+        }
+        if (!detail.endsWith(` ${name}`)) {
+            throw new Error(`unrecognised archive listing line: ${JSON.stringify(detail)}`);
+        }
+        const problem = memberNameProblem(name, ext);
+        if (problem) {
+            throw new Error(`member ${shown} refused: ${problem}`);
+        }
+    });
+}
+
+// Runs before extraction, so a refused archive is never unpacked.
+function assertSafeMembers(archivePath, ext) {
+    const listing = listArchive(archivePath, ext);
+    assertSafeListing(listing, ext);
+    return listing.names;
 }
 
 function extractArchive(archivePath, destDir, ext) {
-    if (ext === '.tar.gz' || ext === '.tgz') {
+    if (isTar(ext)) {
         run('tar', ['xf', archivePath, '-C', destDir]);
     } else if (ext === '.zip') {
         run('unzip', ['-q', '-o', archivePath, '-d', destDir]);
     }
 }
 
-function repackArchive(archivePath, sourceDir, ext) {
-    // Get the top-level entries to pack
-    const entries = fs.readdirSync(sourceDir);
-    if (ext === '.tar.gz' || ext === '.tgz') {
-        run('tar', ['czf', archivePath, ...entries], { cwd: sourceDir });
-    } else if (ext === '.zip') {
-        run('zip', ['-qr', archivePath, ...entries], { cwd: sourceDir });
+// Refuses anything extraction left behind that is not a directory or a singly
+// linked regular file: a link could make a later read or write land elsewhere.
+function assertPlainTree(rootDir, dir = rootDir) {
+    for (const name of fs.readdirSync(dir)) {
+        const full = path.join(dir, name);
+        const shown = JSON.stringify(path.relative(rootDir, full));
+        const stats = fs.lstatSync(full);
+        if (stats.isDirectory()) {
+            assertPlainTree(rootDir, full);
+        } else if (!stats.isFile()) {
+            throw new Error(`extracted path ${shown} is not a regular file or directory`);
+        } else if (stats.nlink > 1) {
+            throw new Error(`extracted file ${shown} has ${stats.nlink} hard links`);
+        }
     }
 }
 
-function findDescription(extractDir, pkgName) {
-    // Look for <pkgname>/DESCRIPTION inside extracted contents
-    const descPath = path.join(extractDir, pkgName, 'DESCRIPTION');
-    if (fs.existsSync(descPath)) return descPath;
+function repackArchive(archivePath, sourceDir, ext) {
+    // Get the top-level entries to pack
+    const entries = fs.readdirSync(sourceDir);
+    if (isTar(ext)) {
+        run('tar', ['czf', archivePath, '--', ...entries], { cwd: sourceDir });
+    } else if (ext === '.zip') {
+        run('zip', ['-qr', archivePath, '--', ...entries], { cwd: sourceDir });
+    }
+}
 
-    // Fallback: search one level deep for any DESCRIPTION
-    for (const entry of fs.readdirSync(extractDir)) {
-        const candidate = path.join(extractDir, entry, 'DESCRIPTION');
-        if (fs.existsSync(candidate)) return candidate;
+function lstatIfPresent(filePath) {
+    try {
+        return fs.lstatSync(filePath);
+    } catch (err) {
+        if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return null;
+        throw err;
+    }
+}
+
+// Returns <pkgname>/DESCRIPTION, or failing that a DESCRIPTION one level deep,
+// and refuses it unless reading and rewriting it stays inside extractDir.
+function findDescription(extractDir, pkgName) {
+    for (const dir of [pkgName, ...fs.readdirSync(extractDir)]) {
+        const descPath = path.join(extractDir, dir, 'DESCRIPTION');
+        const stats = lstatIfPresent(descPath);
+        if (!stats) continue;
+
+        if (!stats.isFile()) {
+            throw new Error('DESCRIPTION is not a regular file');
+        }
+        if (stats.nlink > 1) {
+            throw new Error(`DESCRIPTION has ${stats.nlink} hard links`);
+        }
+        const root = fs.realpathSync(extractDir);
+        if (!fs.realpathSync(descPath).startsWith(root + path.sep)) {
+            throw new Error('DESCRIPTION resolves outside the extraction directory');
+        }
+        return descPath;
     }
     return null;
 }
@@ -132,8 +259,9 @@ function processEntry(downloadDir, filename, entry) {
 
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prepare-bin-'));
     try {
-        // Extract
+        assertSafeMembers(archivePath, ext);
         extractArchive(archivePath, tmpDir, ext);
+        assertPlainTree(tmpDir);
 
         // Find and modify DESCRIPTION
         const descPath = findDescription(tmpDir, entry.package);
@@ -235,4 +363,18 @@ if (require.main === module) {
     main();
 }
 
-module.exports = { mapOs, mapArch, formatLinkedTo, buildDescriptionFields, parseSkipRules, matchSkipRule };
+module.exports = {
+    mapOs,
+    mapArch,
+    formatLinkedTo,
+    buildDescriptionFields,
+    parseSkipRules,
+    matchSkipRule,
+    zipMemberLines,
+    assertSafeListing,
+    assertSafeMembers,
+    assertPlainTree,
+    findDescription,
+    repackArchive,
+    processEntry,
+};

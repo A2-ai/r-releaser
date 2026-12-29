@@ -4,6 +4,11 @@
   "title": "r-releaser manifest",
   "description": "Metadata sidecar produced by build-src/build-bin/build-docs, merged by merge-manifests, attached to the GitHub Release as manifest.json, and consumed by deploy-prism. Keys are release asset filenames; values describe the artifact. Runtime validation is implemented dependency-free in shared/manifest-schema.js and must be kept in sync with this file.",
   "type": "object",
+  "propertyNames": {
+    "description": "A bare file name. manifest.json and prepared-inventory.json travel beside the assets and cannot be assets themselves.",
+    "pattern": "^[^-./\\\\\\u0000-\\u001f\\u007f][^/\\\\\\u0000-\\u001f\\u007f]*$",
+    "not": { "enum": ["manifest.json", "prepared-inventory.json"] }
+  },
   "additionalProperties": {
     "oneOf": [
       { "$ref": "#/definitions/sourceEntry" },
@@ -12,13 +17,23 @@
     ]
   },
   "definitions": {
+    "packageName": {
+      "description": "R's rule for a package name.",
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9.]*[A-Za-z0-9]$"
+    },
+    "packageVersion": {
+      "description": "R's rule for a package version: two or more integers separated by '.' or '-'.",
+      "type": "string",
+      "pattern": "^[0-9]+([.-][0-9]+)+$"
+    },
     "sourceEntry": {
       "type": "object",
       "description": "Written by build-src for the source tarball. Carries caller metadata (arbitrary scalar fields, e.g. PrismRemoteRef, GitOrigin, GitSHA) used by deploy workflows to resolve provenance.",
       "required": ["package", "version", "type", "needs_compilation"],
       "properties": {
-        "package": { "type": "string", "minLength": 1 },
-        "version": { "type": "string", "minLength": 1 },
+        "package": { "$ref": "#/definitions/packageName" },
+        "version": { "$ref": "#/definitions/packageVersion" },
         "type": { "const": "source" },
         "needs_compilation": { "type": "boolean" }
       },
@@ -29,8 +44,8 @@
       "description": "Written by build-bin per built binary. os_codename embeds the /etc/os-release ID plus major version (e.g. almalinux8) and must map through shared/platforms.json at deploy time. no_sys_deps and glibc_max are written by the portability verifier on linux builds (docs/portability-contract.md); both are absent in manifests from older build-bin versions.",
       "required": ["package", "version", "type", "os", "os_codename", "arch", "r_version", "linked_to"],
       "properties": {
-        "package": { "type": "string", "minLength": 1 },
-        "version": { "type": "string", "minLength": 1 },
+        "package": { "$ref": "#/definitions/packageName" },
+        "version": { "$ref": "#/definitions/packageVersion" },
         "type": { "const": "binary" },
         "os": { "type": "string", "minLength": 1 },
         "os_codename": { "type": "string", "minLength": 1 },
@@ -50,8 +65,8 @@
       "description": "Written by build-docs for the pkgdown site tarball. deploy-prism posts these assets to {prism_api_url}/documents/{package}/versions/{version} instead of /packages.",
       "required": ["package", "version", "type"],
       "properties": {
-        "package": { "type": "string", "minLength": 1 },
-        "version": { "type": "string", "minLength": 1 },
+        "package": { "$ref": "#/definitions/packageName" },
+        "version": { "$ref": "#/definitions/packageVersion" },
         "type": { "const": "docs" }
       },
       "additionalProperties": { "type": ["string", "number", "boolean"] }

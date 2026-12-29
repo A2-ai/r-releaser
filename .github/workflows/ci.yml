@@ -29,7 +29,7 @@ jobs:
       - name: Check dist bundles are up to date
         run: |
           npm run bundle
-          if ! git diff --exit-code -- '*/dist/'; then
+          if ! git diff --exit-code -- '*/dist/*'; then
             echo "::error::dist/ is stale — run 'npm run bundle' and commit the result"
             exit 1
           fi

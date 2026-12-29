@@ -8,6 +8,12 @@ These actions are consumed by the workflow templates in [A2-ai/r-package-workflo
 build-src ──► build-bin (once per platform) ──► merge-manifests ──► deploy-prism ──► create-edition / update-edition
 ```
 
+Deployment has two forms. `deploy-prism` does it in one job. `prepare-prism` and `upload-prism` split it across two, so that the job holding the PRISM token never opens an archive:
+
+```
+... ──► merge-manifests ──► prepare-prism (no token) ──► upload-prism (token) ──► create-edition / update-edition
+```
+
 ## Actions
 
 ### setup-build-env
@@ -90,11 +96,53 @@ Collects per-job manifests (uploaded as workflow artifacts) from `manifest_dir` 
 
 ### deploy-prism
 
+The single-job deployment path, kept for workflows that have not moved to [`prepare-prism`](#prepare-prism) and [`upload-prism`](#upload-prism). It unpacks and repacks archives in the job that holds the PRISM token, which is what the split avoids. Its inputs, outputs and behaviour are unchanged.
+
 Downloads all assets of a GitHub Release, validates `manifest.json` (which must be one of the assets), rewrites each binary's embedded `DESCRIPTION` with canonical `OS`/`Arch`/`LinkedTo` fields, and uploads every asset to `{prism_api_url}/packages`. Assets whose manifest entry is a `docs` entry go to `{prism_api_url}/documents/{package}/versions/{version}` instead, with the same raw `application/octet-stream` body (`no_sys_deps`/`force` never apply to them); an asset with no manifest entry is still posted to `/packages`. Retries 429/5xx/network errors with doubling backoff; 409 responses count as idempotent success (a `covered_by_existing` 409 warns and can be resolved with `force: true` alongside `no_sys_deps`).
 
 Key inputs: `prism_api_url`, `auth_token`, `release_tag` (required); `package_name`, `retry_count`, `dry_run`, `skip` (comma-OR/plus-AND rules over os/os_codename/r_version), `no_sys_deps`, `force`.
 
 `?no_sys_deps=true` is sent only when the `no_sys_deps` input is true **and** the asset's manifest entry records `no_sys_deps: true` from build-bin's verifier; a manifest recording `false` or lacking the field (older build-bin, or build-time verification could not run) warns and uploads unflagged.
+
+### prepare-prism
+
+Checks a directory of downloaded release assets against its `manifest.json` and prepares it for `upload-prism`. It takes no token and makes no request, so it belongs in a job that has no secrets.
+
+In order, it:
+
+1. Validates `manifest.json`.
+2. Checks the directory against the manifest before changing anything: every entry has a file, every other file has an entry, each is a regular file with no other link, and each recorded `sha256` matches.
+3. Rewrites each binary's embedded `DESCRIPTION` and deletes the binaries a `skip` rule matches, with the same code and archive checks as `deploy-prism`.
+4. Writes [`prepared-inventory.json`](#the-prepared-inventory) last, so a run that stops part-way leaves a directory `upload-prism` refuses.
+
+The directory is prepared in place. Like `deploy-prism`, it reads archive listings as GNU tar and Info-ZIP print them, so it runs on Linux runners.
+
+| Input | Default | Notes |
+|---|---|---|
+| `assets_dir` | required | Directory that directly holds `manifest.json` and every asset it names, and nothing else |
+| `skip` | — | Skip rules, as for `deploy-prism` |
+| `require_digests` | `false` | `true` fails when a manifest entry records no `sha256`. With `false`, an entry without one is not compared; an entry that records one is always compared |
+
+Output: `prepared_dir`, the absolute path of the prepared directory.
+
+`require_digests: true` shows that every asset matches `manifest.json`. It does not show that the manifest came from the intended build: a replaced manifest with matching replaced assets passes. Neither `prepare-prism` nor `upload-prism` verifies an attestation or chooses an artifact. The calling workflow must verify the manifest's attestation before it runs `prepare-prism`, and must hand the prepared directory to the deploy job by the artifact ID the preparation job returned.
+
+### upload-prism
+
+Uploads a directory prepared by `prepare-prism`. This is the action for the job that holds the PRISM token. It opens no archive and runs none of `tar`, `unzip`, `zip`, `node` or `gh`; it needs `bash`, `curl`, `jq`, `sha256sum` and `find`.
+
+Before any request it checks the directory against `prepared-inventory.json` and stops if they disagree. It refuses:
+
+- a `prepared_dir` that is empty, missing or a symlink, or that does not directly hold `manifest.json` and `prepared-inventory.json`;
+- a subdirectory, a symlink, a hard link or a special file in the directory;
+- a file the inventory does not name, a named file that is missing, and a file whose `sha256` differs from the inventory's;
+- an inventory that disagrees with the manifest, or that names nothing to upload.
+
+It then uploads each file the inventory names, routed by the entry recorded there, with the same endpoints, `no_sys_deps`/`force` rules, retries and 409 handling as `deploy-prism`. Any failure exits non-zero.
+
+Key inputs: `prism_api_url`, `auth_token`, `prepared_dir` (required); `package_name`, `retry_count`, `no_sys_deps`, `force`. Outputs: `uploaded-count`, `failed-count`, `uploaded-assets`, as for `deploy-prism`.
+
+`prepared_dir` must be the directory that directly holds `prepared-inventory.json`. When the prepared directory reaches this job as a workflow artifact, check where the download step put it: it can be a subdirectory named after the artifact.
 
 ### create-edition
 
@@ -108,6 +156,41 @@ GET-modify-PUT of an existing **mutable** edition: bumps this package's version,
 
 `manifest.json` is a JSON object keyed by release-asset filename, defined by [`shared/schemas/manifest.schema.json`](shared/schemas/manifest.schema.json) and validated at merge and deploy time by the dependency-free checker in [`shared/manifest-schema.js`](shared/manifest-schema.js). Source entries carry provenance metadata (`GitOrigin`, `GitSHA`, `PrismRemote*`); binary entries carry `os`, `os_codename`, `arch`, `r_version`, and `linked_to`, plus the optional portability fields `no_sys_deps` and `glibc_max` on linux builds; docs entries are just `package`, `version`, and `type: "docs"`, which is how deploy-prism knows to route the asset to the docs endpoint. Every entry also carries `sha256`, the digest of the file as the build action wrote it; manifests from versions that did not record it have none.
 
+Releases built before the build actions recorded `sha256` stay as they are. Their manifests carry no digests, so a workflow that sets `require_digests: true` does not deploy them, and that requirement is not relaxed for them. Maintainers are not asked to rebuild or re-release them.
+
+## The prepared inventory
+
+`prepared-inventory.json` is written by `prepare-prism` beside `manifest.json` and read by `upload-prism`. The two files describe different things:
+
+| | `manifest.json` | `prepared-inventory.json` |
+|---|---|---|
+| Written by | the build actions, merged by `merge-manifests` | `prepare-prism`, as its last step |
+| Describes | what the build produced: every asset, with the `sha256` of the file as built | what may be uploaded: every file in the prepared directory, with the `sha256` of the file as prepared |
+| Changed by preparation | never | — |
+
+```json
+{
+  "files": {
+    "pkg_1.0.0.tar.gz": {
+      "entry": { "package": "pkg", "version": "1.0.0", "type": "source", "needs_compilation": false, "sha256": "<digest as built>" },
+      "sha256": "<digest as prepared>",
+      "transformed": false
+    }
+  },
+  "skipped": {
+    "pkg_1.0.0_windows_x64_4.4.zip": { "rule": "windows" }
+  }
+}
+```
+
+- `files` has one entry per file to upload. `entry` is the asset's manifest entry, copied unchanged; a field the producer left out stays out. `sha256` is the digest of the file as prepared. `transformed` is `true` only for a binary whose `DESCRIPTION` was rewritten, which is why its digest differs from the manifest's. Source and docs assets are never transformed, so their two digests are equal.
+- `skipped` has one entry per binary a skip rule removed, with the rule that matched.
+- `files` and `skipped` share no name, and together they name exactly the manifest's keys.
+
+A prepared directory is flat: the two JSON files and exactly the files named under `files`, with no subdirectory and no link.
+
+`upload-prism` checks all of this again. That check is for completeness and corruption between the two jobs. It is not a second attestation: the preparation job is trusted to transform the assets correctly.
+
 ## Development
 
 ```sh
@@ -116,8 +199,13 @@ npm test        # vitest across all packages
 npm run bundle  # rebuild every action's dist/ with ncc — commit the result
 ```
 
-CI enforces tests, up-to-date `dist/` bundles, and actionlint. The JS actions run from their ncc bundles (`dist/index.js`); `prepare-prism/prepare-binaries.js` runs unbundled and therefore must not require anything outside `node:` builtins and `../shared`.
+CI enforces tests, up-to-date `dist/` bundles, and actionlint. The JS actions run from their ncc bundles (`dist/index.js`); `prepare-prism/prepare.js` and `prepare-prism/prepare-binaries.js` run unbundled and therefore must not require anything outside `node:` builtins and `../shared`. `upload-prism` runs `upload.sh` and `check-inventory.jq`, which must not call `node` or an archive tool; `action-run-scripts.test.js` holds both actions to their side of the split.
 
 ## Versioning
 
-Consumers reference these actions as `@deploy-prism`, and new work merges into that branch, so changes reach consumers on their next workflow run. Semver tags (`v1.0.0` with a moving `v1` major tag) may be introduced later once the release process stabilizes.
+Two branches are in use, and neither is tagged.
+
+- `deploy-prism` is the branch existing consumers reference, as `@deploy-prism`. It does not have `prepare-prism`, `upload-prism` or `build-docs`, so those cannot be referenced from it.
+- `feat/gh-compatibility` has every action described here, including `prepare-prism` and `upload-prism`.
+
+A change reaches a consumer on its next workflow run once it is on the branch that consumer references. Semver tags (`v1.0.0` with a moving `v1` major tag) may be introduced later once the release process stabilizes.

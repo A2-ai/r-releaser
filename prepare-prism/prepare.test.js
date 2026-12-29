@@ -259,6 +259,16 @@ describe('prepare.js refuses, leaving the directory as it found it,', () => {
         expectRefusedUntouched(arrange, message);
     });
 
+    // The whole directory is checked before any skip rule is read, so a binary
+    // that would be skipped still has to be there and unchanged.
+    it.each([
+        ['is missing', () => fs.rmSync(inAssets(LINUX)), `"${LINUX}": in manifest.json but missing from assets_dir`],
+        ['was changed after the manifest was written', () => fs.appendFileSync(inAssets(LINUX), 'x'),
+            `"${LINUX}": sha256 differs from the one manifest.json records`],
+    ])('a binary that a skip rule matches and that %s', (_, arrange, message) => {
+        expectRefusedUntouched(arrange, message, { skip: 'linux' });
+    });
+
     it('every difference at once', () => {
         expectRefusedUntouched(() => {
             fs.rmSync(inAssets(DOCS));

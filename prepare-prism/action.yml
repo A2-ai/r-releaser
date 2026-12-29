@@ -1,0 +1,44 @@
+name: 'r-releaser prism preparation'
+description: 'Checks downloaded release assets against their manifest.json and prepares them for upload-prism. Takes no token and makes no request.'
+
+inputs:
+  assets_dir:
+    description: >-
+      Directory that directly holds manifest.json and every asset it names, and nothing
+      else. It is prepared in place: binaries are rewritten, skipped binaries are deleted
+      and prepared-inventory.json is added.
+    required: true
+  skip:
+    description: >-
+      Comma-separated skip rules. Each rule is one or more tokens joined with "+" (AND);
+      rules are OR-ed. Tokens match a manifest entry's os, os_codename, or r_version.
+      e.g. "windows+4.3, ubuntu22, 4.2" skips windows builds on R 4.3, all ubuntu22 builds,
+      and all R 4.2 builds.
+    required: false
+    default: ''
+  require_digests:
+    description: >-
+      If true, fail when a manifest entry records no sha256. If false, an asset whose
+      entry records none is not compared with a digest; one that records a sha256 is
+      always compared.
+    required: false
+    default: 'false'
+
+outputs:
+  prepared_dir:
+    description: 'Absolute path of the prepared directory, for upload-prism'
+    value: ${{ steps.prepare.outputs.prepared_dir }}
+
+runs:
+  using: 'composite'
+  steps:
+    - id: prepare
+      name: Check and prepare release assets
+      shell: bash
+      env:
+        ASSETS_DIR: ${{ inputs.assets_dir }}
+        SKIP_RULES: ${{ inputs.skip }}
+        REQUIRE_DIGESTS: ${{ inputs.require_digests }}
+      run: |
+        set -euo pipefail
+        node "${GITHUB_ACTION_PATH}/prepare.js"

@@ -306,6 +306,41 @@ function matchSkipRule(entry, skipRules) {
     return skipRules.find(tokens => tokens.every(t => tokenMatchesEntry(t, entry))) || null;
 }
 
+// Rewrites the DESCRIPTION of every binary in downloadDir, in place, and
+// deletes the binaries a skip rule matches. Returns the names it rewrote and,
+// for each name it deleted, the rule that matched.
+function prepareBinaries(downloadDir, manifest, skipRules) {
+    const transformed = [];
+    const skipped = new Map();
+    const matchedRules = new Set();
+    for (const [filename, entry] of Object.entries(manifest)) {
+        if (entry.type !== 'binary') {
+            console.log(`  Skipping ${filename}: type=${entry.type}`);
+            continue;
+        }
+        const rule = matchSkipRule(entry, skipRules);
+        if (rule) {
+            matchedRules.add(rule);
+            const archivePath = path.join(downloadDir, filename);
+            if (fs.existsSync(archivePath)) {
+                fs.unlinkSync(archivePath);
+            }
+            skipped.set(filename, rule.join('+'));
+            console.log(`  Skipping ${filename}: matched skip rule "${rule.join('+')}"; removed from upload set`);
+            continue;
+        }
+        processEntry(downloadDir, filename, entry);
+        transformed.push(filename);
+    }
+
+    for (const rule of skipRules) {
+        if (!matchedRules.has(rule)) {
+            console.log(`::warning::skip rule "${rule.join('+')}" did not match any manifest entry`);
+        }
+    }
+    return { transformed, skipped };
+}
+
 function main() {
     const downloadDir = process.argv[2];
     if (!downloadDir) {
@@ -330,33 +365,8 @@ function main() {
         console.error(`manifest.json is invalid:\n${problems.join('\n')}`);
         process.exit(1);
     }
-    const entries = Object.entries(manifest);
-    console.log(`Processing ${entries.length} manifest entries...`);
-
-    const matchedRules = new Set();
-    for (const [filename, entry] of entries) {
-        if (entry.type !== 'binary') {
-            console.log(`  Skipping ${filename}: type=${entry.type}`);
-            continue;
-        }
-        const rule = matchSkipRule(entry, skipRules);
-        if (rule) {
-            matchedRules.add(rule);
-            const archivePath = path.join(downloadDir, filename);
-            if (fs.existsSync(archivePath)) {
-                fs.unlinkSync(archivePath);
-            }
-            console.log(`  Skipping ${filename}: matched skip rule "${rule.join('+')}"; removed from upload set`);
-            continue;
-        }
-        processEntry(downloadDir, filename, entry);
-    }
-
-    for (const rule of skipRules) {
-        if (!matchedRules.has(rule)) {
-            console.log(`::warning::skip rule "${rule.join('+')}" did not match any manifest entry`);
-        }
-    }
+    console.log(`Processing ${Object.keys(manifest).length} manifest entries...`);
+    prepareBinaries(downloadDir, manifest, skipRules);
 }
 
 if (require.main === module) {
@@ -377,4 +387,5 @@ module.exports = {
     findDescription,
     repackArchive,
     processEntry,
+    prepareBinaries,
 };

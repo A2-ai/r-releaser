@@ -1,6 +1,6 @@
 const core = require('@actions/core');
 const path = require('path');
-const { parseDescriptionFile, writeManifest, parseLinkingTo } = require('../shared/manifest');
+const { parseDescriptionFile, writeManifest, withDigest, parseLinkingTo } = require('../shared/manifest');
 const { getTarballs, updateDescriptionFile, buildPackage, validateMetadata } = require('./lib');
 
 // For now we assume the current directory is where the DESCRIPTION file is located
@@ -49,13 +49,13 @@ try {
     const linkingToDeps = parseLinkingTo(desc['LinkingTo']);
 
     const manifest = {
-        [tarballName]: {
+        [tarballName]: withDigest({
             package: desc['Package'],
             version: desc['Version'],
             type: 'source',
             needs_compilation: needsCompilation,
             ...metadata,
-        },
+        }, tarballName),
     };
     writeManifest(manifestPath, manifest);
     core.setOutput("manifest_path", path.resolve(manifestPath));

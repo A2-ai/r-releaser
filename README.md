@@ -106,7 +106,7 @@ GET-modify-PUT of an existing **mutable** edition: bumps this package's version,
 
 ## The manifest
 
-`manifest.json` is a JSON object keyed by release-asset filename, defined by [`shared/schemas/manifest.schema.json`](shared/schemas/manifest.schema.json) and validated at merge and deploy time by the dependency-free checker in [`shared/manifest-schema.js`](shared/manifest-schema.js). Source entries carry provenance metadata (`GitOrigin`, `GitSHA`, `PrismRemote*`); binary entries carry `os`, `os_codename`, `arch`, `r_version`, and `linked_to`, plus the optional portability fields `no_sys_deps` and `glibc_max` on linux builds; docs entries are just `package`, `version`, and `type: "docs"`, which is how deploy-prism knows to route the asset to the docs endpoint.
+`manifest.json` is a JSON object keyed by release-asset filename, defined by [`shared/schemas/manifest.schema.json`](shared/schemas/manifest.schema.json) and validated at merge and deploy time by the dependency-free checker in [`shared/manifest-schema.js`](shared/manifest-schema.js). Source entries carry provenance metadata (`GitOrigin`, `GitSHA`, `PrismRemote*`); binary entries carry `os`, `os_codename`, `arch`, `r_version`, and `linked_to`, plus the optional portability fields `no_sys_deps` and `glibc_max` on linux builds; docs entries are just `package`, `version`, and `type: "docs"`, which is how deploy-prism knows to route the asset to the docs endpoint. Every entry also carries `sha256`, the digest of the file as the build action wrote it; manifests from versions that did not record it have none.
 
 ## Development
 

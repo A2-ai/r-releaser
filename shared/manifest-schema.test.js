@@ -27,6 +27,9 @@ const VALID = {
 
 const DOCS = { package: 'pkg', version: '1.0.0', type: 'docs' };
 
+const DIGEST = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad';
+const BAD_DIGESTS = ['', DIGEST.toUpperCase(), DIGEST.slice(1), `${DIGEST}0`, `${DIGEST}\n`, `sha256:${DIGEST}`.slice(0, 64), DIGEST.replace('b', 'g')];
+
 const UNSAFE_KEYS = ['', '-rf.tar.gz', '.hidden.tar.gz', '..', 'dir/pkg.tar.gz', '/pkg.tar.gz', 'dir\\pkg.zip', 'pkg\n.tar.gz', 'pkg\x7f.tar.gz'];
 const RESERVED_KEYS = ['manifest.json', 'prepared-inventory.json'];
 
@@ -111,6 +114,24 @@ describe('validateManifest', () => {
         expect(errors.join('\n')).toContain('metadata field "extra"');
     });
 
+    it('accepts a sha256 on every entry type, and its absence', () => {
+        const [source, binary] = Object.values(VALID);
+        expect(validateManifest({
+            'a.tar.gz': { ...source, sha256: DIGEST },
+            'b.tar.gz': { ...binary, sha256: DIGEST },
+            'c.tar.gz': { ...DOCS, sha256: DIGEST },
+            'd.tar.gz': DOCS,
+        })).toEqual([]);
+    });
+
+    it.each([...BAD_DIGESTS, 7, true, null])('rejects the sha256 %j on every entry type', sha256 => {
+        const [source, binary] = Object.values(VALID);
+        for (const entry of [source, binary, DOCS]) {
+            expect(validateManifest({ 'a.tar.gz': { ...entry, sha256 } }).join('\n'))
+                .toContain('a.tar.gz: "sha256" must be 64 lowercase hex characters');
+        }
+    });
+
     it.each([
         'pkg_1.0.0.tar.gz',
         'pkg_0.0.0.9003.tar.gz',
@@ -183,6 +204,18 @@ describe('manifest.schema.json', () => {
         const { properties } = schema.definitions[name];
         expect(properties.package).toEqual({ $ref: '#/definitions/packageName' });
         expect(properties.version).toEqual({ $ref: '#/definitions/packageVersion' });
+    });
+
+    it.each(['sourceEntry', 'binaryEntry', 'docsEntry'])('%s takes an optional sha256 from the shared rule', name => {
+        const { properties, required } = schema.definitions[name];
+        expect(properties.sha256).toEqual({ $ref: '#/definitions/sha256' });
+        expect(required).not.toContain('sha256');
+    });
+
+    it.each([DIGEST, ...BAD_DIGESTS])('agrees with the runtime validator on the sha256 %j', sha256 => {
+        expect(schema.definitions.sha256.type).toBe('string');
+        expect(new RegExp(schema.definitions.sha256.pattern).test(sha256))
+            .toBe(runtimeAccepts({ 'a.tar.gz': { ...DOCS, sha256 } }));
     });
 
     it.each(['pkg', 'my.pkg', 'x', 'pkg.', '../pkg', 'my-pkg', 'pkg\n'])(

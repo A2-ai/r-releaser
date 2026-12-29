@@ -216,7 +216,7 @@ describe('prepare.js refuses, leaving the directory as it found it,', () => {
         ['a manifest entry whose digest changed', () => editManifest(manifest => { manifest[SOURCE].sha256 = sha256('another build'); }),
             `"${SOURCE}": sha256 differs from the one manifest.json records`],
         ['a recorded digest that is not a string', () => editManifest(manifest => { manifest[LINUX].sha256 = 7; }),
-            `"${LINUX}": sha256 differs from the one manifest.json records`],
+            `manifest.json: ${LINUX}: "sha256" must be 64 lowercase hex characters`],
         ['a missing asset', () => fs.rmSync(inAssets(DOCS)),
             `"${DOCS}": in manifest.json but missing from assets_dir`],
         ['a file the manifest does not name', () => fs.writeFileSync(inAssets('extra.tar.gz'), 'x'),

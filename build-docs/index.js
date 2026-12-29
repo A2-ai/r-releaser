@@ -1,7 +1,7 @@
 const core = require('@actions/core');
 const fs = require('node:fs');
 const path = require('path');
-const { parseDescriptionFile, updateManifest } = require('../shared/manifest');
+const { parseDescriptionFile, updateManifest, withDigest } = require('../shared/manifest');
 const { defaultAssetName, buildSite, tarDocs, checkTarballSize } = require('./lib');
 
 // Builds the package's pkgdown site and packs it into a tarball that
@@ -41,11 +41,11 @@ try {
     // Merged rather than written so this composes with a source or binary entry
     // already at manifest_path.
     updateManifest(manifestPath, {
-        [assetName]: {
+        [assetName]: withDigest({
             package: pkgName,
             version: pkgVersion,
             type: 'docs',
-        },
+        }, tarballPath),
     });
     core.setOutput("manifest_path", path.resolve(manifestPath));
 

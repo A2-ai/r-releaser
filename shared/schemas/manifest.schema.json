@@ -27,6 +27,11 @@
       "type": "string",
       "pattern": "^[0-9]+([.-][0-9]+)+$"
     },
+    "sha256": {
+      "description": "Digest of the built file, recorded by the action that built it. Absent in manifests from versions that did not record it.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
     "sourceEntry": {
       "type": "object",
       "description": "Written by build-src for the source tarball. Carries caller metadata (arbitrary scalar fields, e.g. PrismRemoteRef, GitOrigin, GitSHA) used by deploy workflows to resolve provenance.",
@@ -35,7 +40,8 @@
         "package": { "$ref": "#/definitions/packageName" },
         "version": { "$ref": "#/definitions/packageVersion" },
         "type": { "const": "source" },
-        "needs_compilation": { "type": "boolean" }
+        "needs_compilation": { "type": "boolean" },
+        "sha256": { "$ref": "#/definitions/sha256" }
       },
       "additionalProperties": { "type": ["string", "number", "boolean"] }
     },
@@ -56,7 +62,8 @@
           "additionalProperties": { "type": "string" }
         },
         "no_sys_deps": { "type": "boolean" },
-        "glibc_max": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+(\\.[0-9]+)?$" }
+        "glibc_max": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+(\\.[0-9]+)?$" },
+        "sha256": { "$ref": "#/definitions/sha256" }
       },
       "additionalProperties": { "type": ["string", "number", "boolean"] }
     },
@@ -67,7 +74,8 @@
       "properties": {
         "package": { "$ref": "#/definitions/packageName" },
         "version": { "$ref": "#/definitions/packageVersion" },
-        "type": { "const": "docs" }
+        "type": { "const": "docs" },
+        "sha256": { "$ref": "#/definitions/sha256" }
       },
       "additionalProperties": { "type": ["string", "number", "boolean"] }
     }

@@ -18,6 +18,8 @@ const KEY_PATTERN = /^[^-./\\\x00-\x1f\x7f][^/\\\x00-\x1f\x7f]*$/;
 const PACKAGE_PATTERN = /^[A-Za-z][A-Za-z0-9.]*[A-Za-z0-9]$/;
 const VERSION_PATTERN = /^[0-9]+([.-][0-9]+)+$/;
 
+const SHA256_PATTERN = /^[0-9a-f]{64}$/;
+
 function requireString(entry, key, filename, errors) {
     if (typeof entry[key] !== 'string' || entry[key].length === 0) {
         errors.push(`${filename}: "${key}" must be a non-empty string`);
@@ -46,6 +48,9 @@ function validateEntry(filename, entry, errors) {
 
     requireMatch(entry, 'package', PACKAGE_PATTERN, 'an R package name', filename, errors);
     requireMatch(entry, 'version', VERSION_PATTERN, 'an R package version like "1.2.3"', filename, errors);
+    if ('sha256' in entry && !(typeof entry.sha256 === 'string' && SHA256_PATTERN.test(entry.sha256))) {
+        errors.push(`${filename}: "sha256" must be 64 lowercase hex characters`);
+    }
 
     if (entry.type === 'source') {
         if (typeof entry.needs_compilation !== 'boolean') {

@@ -25734,6 +25734,36 @@ module.exports = { parseFields, fieldValue, parseDescription, updateDescription 
 
 /***/ }),
 
+/***/ 260:
+/***/ ((module, __unused_webpack_exports, __nccwpck_require__) => {
+
+"use strict";
+
+
+const crypto = __nccwpck_require__(7598);
+const fs = __nccwpck_require__(3024);
+
+// Reads in chunks, so a large archive is never held in memory whole.
+function sha256File(filePath) {
+    const hash = crypto.createHash('sha256');
+    const chunk = Buffer.allocUnsafe(1 << 20);
+    const fd = fs.openSync(filePath, 'r');
+    try {
+        let length;
+        while ((length = fs.readSync(fd, chunk, 0, chunk.length, null)) > 0) {
+            hash.update(chunk.subarray(0, length));
+        }
+    } finally {
+        fs.closeSync(fd);
+    }
+    return hash.digest('hex');
+}
+
+module.exports = { sha256File };
+
+
+/***/ }),
+
 /***/ 6305:
 /***/ ((module) => {
 
@@ -25756,6 +25786,8 @@ const KEY_PATTERN = /^[^-./\\\x00-\x1f\x7f][^/\\\x00-\x1f\x7f]*$/;
 // Both become path and URL segments.
 const PACKAGE_PATTERN = /^[A-Za-z][A-Za-z0-9.]*[A-Za-z0-9]$/;
 const VERSION_PATTERN = /^[0-9]+([.-][0-9]+)+$/;
+
+const SHA256_PATTERN = /^[0-9a-f]{64}$/;
 
 function requireString(entry, key, filename, errors) {
     if (typeof entry[key] !== 'string' || entry[key].length === 0) {
@@ -25785,6 +25817,9 @@ function validateEntry(filename, entry, errors) {
 
     requireMatch(entry, 'package', PACKAGE_PATTERN, 'an R package name', filename, errors);
     requireMatch(entry, 'version', VERSION_PATTERN, 'an R package version like "1.2.3"', filename, errors);
+    if ('sha256' in entry && !(typeof entry.sha256 === 'string' && SHA256_PATTERN.test(entry.sha256))) {
+        errors.push(`${filename}: "sha256" must be 64 lowercase hex characters`);
+    }
 
     if (entry.type === 'source') {
         if (typeof entry.needs_compilation !== 'boolean') {
@@ -25850,6 +25885,7 @@ module.exports = { validateManifest };
 
 const fs = __nccwpck_require__(3024);
 const { parseDescription } = __nccwpck_require__(6736);
+const { sha256File } = __nccwpck_require__(260);
 
 function parseDescriptionFile(filePath) {
     return parseDescription(fs.readFileSync(filePath, 'utf8'));
@@ -25871,12 +25907,19 @@ function updateManifest(manifestPath, entries) {
     return merged;
 }
 
+// Records the sha256 of the file a producer built in its manifest entry, so
+// prepare-prism can tell whether the Release still holds that file. Set last:
+// build-src spreads caller metadata into its entry, which must not supply it.
+function withDigest(entry, filePath) {
+    return { ...entry, sha256: sha256File(filePath) };
+}
+
 function parseLinkingTo(value) {
     if (!value) return [];
     return value.split(',').map(dep => dep.trim().replace(/\s*\(.*\)/, ''));
 }
 
-module.exports = { parseDescriptionFile, writeManifest, updateManifest, parseLinkingTo };
+module.exports = { parseDescriptionFile, writeManifest, updateManifest, withDigest, parseLinkingTo };
 
 
 /***/ }),

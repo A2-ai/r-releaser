@@ -2,7 +2,8 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { writeManifest, updateManifest, parseLinkingTo } from './manifest.js';
+import crypto from 'node:crypto';
+import { writeManifest, updateManifest, withDigest, parseLinkingTo } from './manifest.js';
 
 let tmpDir;
 beforeEach(() => {
@@ -33,6 +34,29 @@ describe('updateManifest', () => {
         updateManifest(manifestPath, { 'a.tar.gz': { type: 'binary' } });
         const written = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
         expect(written['a.tar.gz'].type).toBe('binary');
+    });
+});
+
+describe('withDigest', () => {
+    const digestOf = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
+
+    it('adds the sha256 of the file and keeps every other field', () => {
+        const file = path.join(tmpDir, 'pkg_1.0.0.tar.gz');
+        fs.writeFileSync(file, 'the built file');
+
+        expect(withDigest({ package: 'pkg', version: '1.0.0', type: 'docs' }, file))
+            .toEqual({ package: 'pkg', version: '1.0.0', type: 'docs', sha256: digestOf('the built file') });
+    });
+
+    it('replaces a sha256 the entry already carries', () => {
+        const file = path.join(tmpDir, 'pkg_1.0.0.tar.gz');
+        fs.writeFileSync(file, 'the built file');
+
+        expect(withDigest({ type: 'source', sha256: 'from caller metadata' }, file).sha256).toBe(digestOf('the built file'));
+    });
+
+    it('throws when the file is not there, so no entry is written without one', () => {
+        expect(() => withDigest({ type: 'source' }, path.join(tmpDir, 'missing.tar.gz'))).toThrow(/ENOENT/);
     });
 });
 

@@ -1,6 +1,6 @@
 const core = require('@actions/core');
 const path = require('path');
-const { updateManifest } = require('../shared/manifest');
+const { updateManifest, withDigest } = require('../shared/manifest');
 const { decomposePlatformTag, resolveLinkedTo, buildPackageBinary, verifyPortability, applyPortabilityPolicy, readTarballDescription } = require('./lib');
 
 // For now we assume the current directory is where the DESCRIPTION file is located
@@ -38,7 +38,7 @@ try {
     if (notice) core.notice(notice);
 
     const manifest = {
-        [filename]: {
+        [filename]: withDigest({
             package: pkgName,
             version: pkgVersion,
             type: 'binary',
@@ -48,7 +48,7 @@ try {
             r_version: rVersion,
             linked_to: linkedTo,
             ...portabilityFields,
-        },
+        }, filename),
     };
     updateManifest(manifestPath, manifest);
     core.setOutput("manifest_path", path.resolve(manifestPath));

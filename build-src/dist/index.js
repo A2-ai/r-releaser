@@ -25734,11 +25734,42 @@ module.exports = { parseFields, fieldValue, parseDescription, updateDescription 
 
 /***/ }),
 
+/***/ 260:
+/***/ ((module, __unused_webpack_exports, __nccwpck_require__) => {
+
+"use strict";
+
+
+const crypto = __nccwpck_require__(7598);
+const fs = __nccwpck_require__(3024);
+
+// Reads in chunks, so a large archive is never held in memory whole.
+function sha256File(filePath) {
+    const hash = crypto.createHash('sha256');
+    const chunk = Buffer.allocUnsafe(1 << 20);
+    const fd = fs.openSync(filePath, 'r');
+    try {
+        let length;
+        while ((length = fs.readSync(fd, chunk, 0, chunk.length, null)) > 0) {
+            hash.update(chunk.subarray(0, length));
+        }
+    } finally {
+        fs.closeSync(fd);
+    }
+    return hash.digest('hex');
+}
+
+module.exports = { sha256File };
+
+
+/***/ }),
+
 /***/ 5229:
 /***/ ((module, __unused_webpack_exports, __nccwpck_require__) => {
 
 const fs = __nccwpck_require__(3024);
 const { parseDescription } = __nccwpck_require__(6736);
+const { sha256File } = __nccwpck_require__(260);
 
 function parseDescriptionFile(filePath) {
     return parseDescription(fs.readFileSync(filePath, 'utf8'));
@@ -25760,12 +25791,19 @@ function updateManifest(manifestPath, entries) {
     return merged;
 }
 
+// Records the sha256 of the file a producer built in its manifest entry, so
+// prepare-prism can tell whether the Release still holds that file. Set last:
+// build-src spreads caller metadata into its entry, which must not supply it.
+function withDigest(entry, filePath) {
+    return { ...entry, sha256: sha256File(filePath) };
+}
+
 function parseLinkingTo(value) {
     if (!value) return [];
     return value.split(',').map(dep => dep.trim().replace(/\s*\(.*\)/, ''));
 }
 
-module.exports = { parseDescriptionFile, writeManifest, updateManifest, parseLinkingTo };
+module.exports = { parseDescriptionFile, writeManifest, updateManifest, withDigest, parseLinkingTo };
 
 
 /***/ }),
@@ -27789,7 +27827,7 @@ module.exports = parseParams
 var __webpack_exports__ = {};
 const core = __nccwpck_require__(6618);
 const path = __nccwpck_require__(6928);
-const { parseDescriptionFile, writeManifest, parseLinkingTo } = __nccwpck_require__(5229);
+const { parseDescriptionFile, writeManifest, withDigest, parseLinkingTo } = __nccwpck_require__(5229);
 const { getTarballs, updateDescriptionFile, buildPackage, validateMetadata } = __nccwpck_require__(5848);
 
 // For now we assume the current directory is where the DESCRIPTION file is located
@@ -27838,13 +27876,13 @@ try {
     const linkingToDeps = parseLinkingTo(desc['LinkingTo']);
 
     const manifest = {
-        [tarballName]: {
+        [tarballName]: withDigest({
             package: desc['Package'],
             version: desc['Version'],
             type: 'source',
             needs_compilation: needsCompilation,
             ...metadata,
-        },
+        }, tarballName),
     };
     writeManifest(manifestPath, manifest);
     core.setOutput("manifest_path", path.resolve(manifestPath));

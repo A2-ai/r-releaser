@@ -93,6 +93,38 @@ describe('merge-manifests', () => {
         expect(runMerge().status).toBe(0);
     });
 
+    it('keeps the sha256 each producer recorded', () => {
+        const inputs = {
+            'pkg_1.0.0.tar.gz': { ...SOURCE_ENTRY, sha256: 'a'.repeat(64) },
+            'pkg_1.0.0_linux_alma8_x64_4.4.tar.gz': { ...BINARY_ENTRY, sha256: 'b'.repeat(64) },
+            'pkg_1.0.0_docs.tar.gz': { ...DOCS_ENTRY, sha256: 'c'.repeat(64) },
+        };
+        for (const [name, entry] of Object.entries(inputs)) {
+            writeInput(name, { [name]: entry });
+        }
+
+        const result = runMerge();
+        expect(result.status).toBe(0);
+        expect(JSON.parse(fs.readFileSync(path.join(workspace, 'manifest.json'), 'utf8'))).toEqual(inputs);
+    });
+
+    it('fails when two manifests record different digests for one asset', () => {
+        writeInput('a', { 'pkg_1.0.0.tar.gz': { ...SOURCE_ENTRY, sha256: 'a'.repeat(64) } });
+        writeInput('b', { 'pkg_1.0.0.tar.gz': { ...SOURCE_ENTRY, sha256: 'b'.repeat(64) } });
+
+        const result = runMerge();
+        expect(result.status).toBe(1);
+        expect(result.stdout).toContain('conflicts with the entry already merged');
+    });
+
+    it('rejects a sha256 that is not a digest', () => {
+        writeInput('bad', { 'pkg_1.0.0.tar.gz': { ...SOURCE_ENTRY, sha256: 'A'.repeat(64) } });
+
+        const result = runMerge();
+        expect(result.status).toBe(1);
+        expect(result.stdout).toContain('"sha256" must be 64 lowercase hex characters');
+    });
+
     it('fails on conflicting duplicate entries instead of last-wins', () => {
         writeInput('a', { 'pkg_1.0.0.tar.gz': SOURCE_ENTRY });
         writeInput('b', { 'pkg_1.0.0.tar.gz': { ...SOURCE_ENTRY, version: '2.0.0' } });

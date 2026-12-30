@@ -302,6 +302,31 @@ describe('prepare.js refuses, leaving the directory as it found it,', () => {
     });
 });
 
+describe('prepare.js given a skip rule that matches no binary', () => {
+    it('refuses, naming every such rule, before any file changes', () => {
+        stage([SOURCE, DOCS, LINUX]);
+        const before = snapshot();
+        const result = runPrepare({ skip: 'linux, windows, ubuntu22+arm64' });
+
+        expect(result.stdout).toContain('::error::skip rule "windows" matches no binary in the manifest');
+        expect(result.stdout).toContain('::error::skip rule "ubuntu22+arm64" matches no binary in the manifest');
+        expect(result.stdout).not.toContain('skip rule "linux"');
+        expect(result.status).toBe(1);
+        expect(result.output).toBe('');
+        expect(snapshot()).toEqual(before);
+    });
+
+    it('reports a changed asset before it reports the rule', () => {
+        stage([SOURCE, LINUX]);
+        fs.appendFileSync(inAssets(LINUX), 'x');
+        const result = runPrepare({ skip: 'windows' });
+
+        expect(result.stdout).toContain('sha256 differs from the one manifest.json records');
+        expect(result.stdout).not.toContain('matches no binary');
+        expect(result.status).toBe(1);
+    });
+});
+
 describe.skipIf(!onLinux)('prepare.js with binaries', () => {
     const ALL = [SOURCE, DOCS, LINUX, MACOS, WINDOWS];
 
@@ -347,6 +372,27 @@ describe.skipIf(!onLinux)('prepare.js with binaries', () => {
         expect(inventory.skipped).toEqual({ [WINDOWS]: { rule: 'windows+4.4' }, [MACOS]: { rule: 'macos' } });
         expect(Object.keys(inventory.files).sort()).toEqual([SOURCE, DOCS, LINUX].sort());
         expect(fs.readdirSync(assets).sort()).toEqual([SOURCE, DOCS, LINUX, 'manifest.json', 'prepared-inventory.json'].sort());
+    });
+
+    it('skips by arch and leaves the skipped binary out of the inventory', () => {
+        stage(ALL);
+        const result = runPrepare({ skip: 'arm64' });
+
+        expect(result.status).toBe(0);
+        const inventory = readJson('prepared-inventory.json');
+        expect(inventory.skipped).toEqual({ [MACOS]: { rule: 'arm64' } });
+        expect(inventory.files).not.toHaveProperty(MACOS);
+        expect(fs.existsSync(inAssets(MACOS))).toBe(false);
+    });
+
+    it('accepts overlapping rules, recording the first that matches', () => {
+        stage(ALL);
+        const result = runPrepare({ skip: 'linux, ubuntu22, x64+linux' });
+
+        expect(result.stdout).not.toContain('matches no binary');
+        expect(result.stdout).not.toContain('::warning::');
+        expect(result.status).toBe(0);
+        expect(readJson('prepared-inventory.json').skipped).toEqual({ [LINUX]: { rule: 'linux' } });
     });
 
     it('leaves no inventory when a binary cannot be prepared', () => {

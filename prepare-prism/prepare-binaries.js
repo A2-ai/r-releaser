@@ -22,7 +22,7 @@ function mapOs(osField, osCodename) {
     }
 
     // Linux: split codename into name + version number
-    // e.g. "ubuntu22" -> "ubuntu 22", "alma8" -> "almalinux 8", "rhel9" -> "redhat 9"
+    // e.g. "alma8" -> "almalinux 8", "rhel9" -> "redhat 9"
     const match = osCodename.match(/^([a-z]+)(\d+)$/);
     if (!match) {
         throw new Error(`Invalid os_codename for linux binary: "${osCodename}"`);
@@ -294,8 +294,7 @@ function parseSkipRules(raw) {
 }
 
 function tokenMatchesEntry(token, entry) {
-    // A token matches if it equals the entry's os, os_codename, or r_version.
-    return [entry.os, entry.os_codename, entry.r_version]
+    return [entry.os, entry.os_codename, entry.arch, entry.r_version]
         .some(v => typeof v === 'string' && v.toLowerCase() === token);
 }
 
@@ -304,13 +303,19 @@ function matchSkipRule(entry, skipRules) {
     return skipRules.find(tokens => tokens.every(t => tokenMatchesEntry(t, entry))) || null;
 }
 
+// The rules that match no binary in the manifest. A rule shadowed by an earlier
+// one still matches, so it is not listed.
+function unmatchedSkipRules(manifest, skipRules) {
+    const binaries = Object.values(manifest).filter(entry => entry.type === 'binary');
+    return skipRules.filter(tokens => !binaries.some(entry => tokens.every(t => tokenMatchesEntry(t, entry))));
+}
+
 // Rewrites the DESCRIPTION of every binary in downloadDir, in place, and
 // deletes the binaries a skip rule matches. Returns the names it rewrote and,
 // for each name it deleted, the rule that matched.
 function prepareBinaries(downloadDir, manifest, skipRules) {
     const transformed = [];
     const skipped = new Map();
-    const matchedRules = new Set();
     for (const [filename, entry] of Object.entries(manifest)) {
         if (entry.type !== 'binary') {
             console.log(`  Skipping ${filename}: type=${entry.type}`);
@@ -318,7 +323,6 @@ function prepareBinaries(downloadDir, manifest, skipRules) {
         }
         const rule = matchSkipRule(entry, skipRules);
         if (rule) {
-            matchedRules.add(rule);
             const archivePath = path.join(downloadDir, filename);
             if (fs.existsSync(archivePath)) {
                 fs.unlinkSync(archivePath);
@@ -330,12 +334,6 @@ function prepareBinaries(downloadDir, manifest, skipRules) {
         processEntry(downloadDir, filename, entry);
         transformed.push(filename);
     }
-
-    for (const rule of skipRules) {
-        if (!matchedRules.has(rule)) {
-            console.log(`::warning::skip rule "${rule.join('+')}" did not match any manifest entry`);
-        }
-    }
     return { transformed, skipped };
 }
 
@@ -346,6 +344,7 @@ module.exports = {
     buildDescriptionFields,
     parseSkipRules,
     matchSkipRule,
+    unmatchedSkipRules,
     zipMemberLines,
     assertSafeListing,
     assertSafeMembers,

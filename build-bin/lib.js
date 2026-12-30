@@ -73,7 +73,7 @@ function getPlatformTag() {
         const rel = parseOsRelease();
         const id = (rel.ID || 'linux').toLowerCase();
         const major = (rel.VERSION_ID || '0').split('.')[0];
-        // Fail at build time rather than letting deploy-prism reject the
+        // Fail at build time rather than letting prepare-prism reject the
         // binary at release time — both sides read shared/platforms.json.
         if (!(id in LINUX_ID_MAP)) {
             throw Error(`Unsupported linux distro "${id}" (from /etc/os-release) — add it to shared/platforms.json`);

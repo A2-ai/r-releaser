@@ -114,7 +114,7 @@ The directory is prepared in place. It reads archive listings as GNU tar and Inf
 | Input | Default | Notes |
 |---|---|---|
 | `assets_dir` | required | Directory that directly holds `manifest.json` and every asset it names, and nothing else |
-| `skip` | — | Comma-separated skip rules. Tokens joined with `+` must all match; a binary is skipped when any rule matches. Tokens match a manifest entry's `os`, `os_codename` or `r_version`, e.g. `windows+4.3, ubuntu22` |
+| `skip` | — | Comma-separated skip rules. Tokens joined with `+` must all match; a binary is skipped when any rule matches. Tokens match a binary's `os`, `os_codename`, `arch` or `r_version` in the manifest, e.g. `windows+4.3, ubuntu22, arm64`. A rule that matches no binary fails the step before anything is changed |
 | `require_digests` | `false` | `true` fails when a manifest entry records no `sha256`. With `false`, an entry without one is not compared; an entry that records one is always compared |
 
 Output: `prepared_dir`, the absolute path of the prepared directory.

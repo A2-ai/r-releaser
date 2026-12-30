@@ -1,6 +1,6 @@
 // Dependency-free runtime validation of the manifest format documented in
 // shared/schemas/manifest.schema.json — keep the two in sync. No third-party
-// validator here because deploy-prism runs this without an npm install.
+// validator here because prepare-prism runs this without an npm install.
 
 const SCALAR_TYPES = new Set(['string', 'number', 'boolean']);
 

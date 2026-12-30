@@ -9,6 +9,7 @@ import {
     buildDescriptionFields,
     parseSkipRules,
     matchSkipRule,
+    unmatchedSkipRules,
     zipMemberLines,
     assertSafeListing,
     assertSafeMembers,
@@ -24,7 +25,17 @@ describe('mapOs', () => {
         expect(mapOs('linux', 'alma8')).toBe('almalinux 8');
         expect(mapOs('linux', 'almalinux8')).toBe('almalinux 8');
         expect(mapOs('linux', 'rhel9')).toBe('redhat 9');
-        expect(mapOs('linux', 'ubuntu22')).toBe('ubuntu 22');
+    });
+
+    it.each([['ubuntu22', 'ubuntu 22.04'], ['ubuntu24', 'ubuntu 24.04'], ['ubuntu26', 'ubuntu 26.04']])(
+        'sends %s as the release PRISM registers, %s',
+        (codename, release) => {
+            expect(mapOs('linux', codename)).toBe(release);
+        }
+    );
+
+    it('sends an Ubuntu it has no release for with its major version only', () => {
+        expect(mapOs('linux', 'ubuntu20')).toBe('ubuntu 20');
     });
 
     it('maps macos and windows directly', () => {
@@ -87,6 +98,42 @@ describe('skip rules', () => {
         expect(matchSkipRule(windows43, rules)).toEqual(['windows', '4.3']);
         expect(matchSkipRule(windows44, rules)).toBeNull();
         expect(matchSkipRule(ubuntu, rules)).toEqual(['ubuntu22']);
+    });
+
+    it('matches a token against arch as the manifest records it', () => {
+        const rules = parseSkipRules('arm64, linux+x64');
+        const entry = (os, arch) => ({ os, os_codename: os === 'linux' ? 'rhel9' : os, arch, r_version: '4.4' });
+
+        expect(matchSkipRule(entry('macos', 'arm64'), rules)).toEqual(['arm64']);
+        expect(matchSkipRule(entry('linux', 'x64'), rules)).toEqual(['linux', 'x64']);
+        expect(matchSkipRule(entry('windows', 'x64'), rules)).toBeNull();
+        expect(matchSkipRule(entry('linux', 'x86_64'), parseSkipRules('x64'))).toBeNull();
+    });
+
+    describe('unmatchedSkipRules', () => {
+        const manifest = {
+            'pkg_1.0.0.tar.gz': { type: 'source', os: 'linux', arch: 'x64', r_version: '4.2' },
+            'pkg_1.0.0_docs.tar.gz': { type: 'docs' },
+            linux: { type: 'binary', os: 'linux', os_codename: 'ubuntu22', arch: 'x64', r_version: '4.4' },
+            macos: { type: 'binary', os: 'macos', os_codename: 'macos', arch: 'arm64', r_version: '4.4' },
+        };
+        const unmatched = raw => unmatchedSkipRules(manifest, parseSkipRules(raw)).map(tokens => tokens.join('+'));
+
+        it('lists every rule that matches no binary', () => {
+            expect(unmatched('windows, linux, macos+x64, 4.3')).toEqual(['windows', 'macos+x64', '4.3']);
+        });
+
+        it('does not list a rule that an earlier rule shadows', () => {
+            expect(unmatched('linux, ubuntu22, linux+x64, 4.4')).toEqual([]);
+        });
+
+        it('does not count a source or docs entry as a match', () => {
+            expect(unmatched('4.2')).toEqual(['4.2']);
+        });
+
+        it('lists nothing when there are no rules', () => {
+            expect(unmatched('')).toEqual([]);
+        });
     });
 
     it('parses empty input to no rules', () => {
@@ -346,7 +393,7 @@ describe.skipIf(!onLinux)('clean archives', () => {
         processEntry(downloads, filename, ENTRY);
 
         expect(listNames(archivePath)).toEqual(names);
-        expect(readMember(archivePath, 'pkg/DESCRIPTION')).toBe(`${DESCRIPTION}OS: ubuntu 22\nArch: x86_64\n`);
+        expect(readMember(archivePath, 'pkg/DESCRIPTION')).toBe(`${DESCRIPTION}OS: ubuntu 22.04\nArch: x86_64\n`);
         expect(readMember(archivePath, 'pkg/doc/a file.txt')).toBe('text');
         expectNothingEscaped();
     });

@@ -26150,7 +26150,7 @@ function getPlatformTag() {
         const rel = parseOsRelease();
         const id = (rel.ID || 'linux').toLowerCase();
         const major = (rel.VERSION_ID || '0').split('.')[0];
-        // Fail at build time rather than letting deploy-prism reject the
+        // Fail at build time rather than letting prepare-prism reject the
         // binary at release time — both sides read shared/platforms.json.
         if (!(id in LINUX_ID_MAP)) {
             throw Error(`Unsupported linux distro "${id}" (from /etc/os-release) — add it to shared/platforms.json`);
@@ -28037,7 +28037,7 @@ module.exports = /*#__PURE__*/JSON.parse('{"J":["libc.so.6","libm.so.6","libdl.s
 /***/ ((module) => {
 
 "use strict";
-module.exports = /*#__PURE__*/JSON.parse('{"comment":"Single source of truth mapping /etc/os-release IDs (as embedded in binary platform tags, e.g. linux_alma8) to the OS names PRISM expects. build-bin validates against this at build time and deploy-prism maps with it at deploy time, so a distro that builds cannot fail at deploy. codename_aliases overrides the ID map for whole codenames: the PRISM API does not currently support alma 9, so those binaries are sent as redhat 9 — provenance in the manifest is unaffected; delete the entries when PRISM adds alma 9.","codename_aliases":{"alma9":"redhat 9","almalinux9":"redhat 9","alma10":"redhat 10","almalinux10":"redhat 10"},"linux_id_map":{"ubuntu":"ubuntu","debian":"debian","rhel":"redhat","alma":"almalinux","almalinux":"almalinux","rocky":"rocky","centos":"centos","fedora":"fedora","amzn":"amazon","sles":"sles"}}');
+module.exports = /*#__PURE__*/JSON.parse('{"comment":"Single source of truth mapping /etc/os-release IDs (as embedded in binary platform tags, e.g. linux_alma8) to the OS names PRISM expects. build-bin validates against this at build time and prepare-prism maps with it at deploy time, so a distro that builds cannot fail at deploy. codename_aliases overrides the ID map for whole codenames. PRISM does not register alma 9 or 10, so those binaries are sent as redhat 9 and 10 — provenance in the manifest is unaffected; delete the entries when PRISM adds them. PRISM registers Ubuntu by its full release (22.04) while a codename carries only the major version, so each Ubuntu LTS is listed; an Ubuntu not listed is sent as \\"ubuntu NN\\" and PRISM refuses it.","codename_aliases":{"alma9":"redhat 9","almalinux9":"redhat 9","alma10":"redhat 10","almalinux10":"redhat 10","ubuntu22":"ubuntu 22.04","ubuntu24":"ubuntu 24.04","ubuntu26":"ubuntu 26.04"},"linux_id_map":{"ubuntu":"ubuntu","debian":"debian","rhel":"redhat","alma":"almalinux","almalinux":"almalinux","rocky":"rocky","centos":"centos","fedora":"fedora","amzn":"amazon","sles":"sles"}}');
 
 /***/ })
 

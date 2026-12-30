@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import {
     mapOs,
     mapArch,
@@ -16,6 +17,7 @@ import {
     assertPlainTree,
     findDescription,
     repackArchive,
+    settleDirectoryTimes,
     processEntry,
 } from './prepare-binaries.js';
 import { tarGz, zip } from './archive-fixtures.js';
@@ -413,6 +415,139 @@ describe.skipIf(!onLinux)('clean archives', () => {
         expect(walked).toBeGreaterThanOrEqual(0);
         expect(rewritten).toBeGreaterThanOrEqual(0);
         expect(lstat.mock.invocationCallOrder[walked]).toBeLessThan(write.mock.invocationCallOrder[rewritten]);
+    });
+});
+
+describe.skipIf(!onLinux)('byte-stable preparation', () => {
+    const FILES = [
+        { name: 'pkg/libs/x64/pkg.so', data: 'so' },
+        { name: 'pkg/R/pkg.rdb', data: 'rdb' },
+        { name: 'pkg/DESCRIPTION', data: DESCRIPTION },
+        { name: 'pkg/NAMESPACE', data: '' },
+        { name: 'pkg/help/aliases.rds', data: 'rds' },
+        { name: 'pkg/Meta/package.rds', data: 'rds' },
+        { name: 'pkg/html/00Index.html', data: 'html' },
+    ];
+    const DIRS = ['pkg/', 'pkg/libs/', 'pkg/libs/x64/', 'pkg/R/', 'pkg/help/', 'pkg/Meta/', 'pkg/html/'];
+    const WITH_DIRS = [...DIRS.map(name => ({ name, type: 'dir' })), ...FILES];
+    const ALL_NAMES = [...DIRS, ...FILES.map(file => file.name)].sort();
+
+    const INTERLEAVED = [WITH_DIRS[0], WITH_DIRS[3], FILES[2], WITH_DIRS[1], ...FILES.filter((_, i) => i !== 2), ...WITH_DIRS.slice(4, 7), WITH_DIRS[2]];
+
+    const CASES = [
+        ['.tar.gz listing a directory long before its files', 'pkg_1.0.0_linux_ubuntu22_x64_4.4.tar.gz', tarGz(INTERLEAVED)],
+        ['.tar.gz with directory entries', 'pkg_1.0.0_linux_ubuntu22_x64_4.4.tar.gz', tarGz(WITH_DIRS)],
+        ['.tar.gz without directory entries', 'pkg_1.0.0_linux_ubuntu22_x64_4.4.tar.gz', tarGz(FILES)],
+        ['.tgz with directory entries', 'pkg_1.0.0_macos_arm64_4.4.tgz', tarGz(WITH_DIRS)],
+        ['.tgz without directory entries', 'pkg_1.0.0_macos_arm64_4.4.tgz', tarGz(FILES)],
+        ['.zip with directory entries', 'pkg_1.0.0_windows_x64_4.4.zip', zip(WITH_DIRS)],
+        ['.zip without directory entries', 'pkg_1.0.0_windows_x64_4.4.zip', zip(FILES)],
+    ];
+
+    const sha256 = file => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+    const pause = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+    function prepareIn(dirName, filename, bytes) {
+        const dir = path.join(root, dirName);
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(path.join(dir, filename), bytes);
+        processEntry(dir, filename, ENTRY);
+        return path.join(dir, filename);
+    }
+
+    const prepareAll = round => Object.fromEntries(
+        CASES.map(([title, filename, bytes], index) => [title, sha256(prepareIn(`${round}-${index}`, filename, bytes))])
+    );
+
+    // tar records whole seconds and zip every other second, so the two
+    // preparations are far enough apart for a recorded clock time to differ.
+    it('gives one digest for an asset prepared twice, in two directories, seconds apart', () => {
+        const first = prepareAll('first');
+        pause(2100);
+        const second = prepareAll('second');
+
+        expect(second).toEqual(first);
+        for (const [title, , bytes] of CASES) {
+            expect(first[title]).not.toBe(crypto.createHash('sha256').update(bytes).digest('hex'));
+        }
+    });
+
+    function rawNames(archivePath) {
+        const [cmd, args] = archivePath.endsWith('.zip') ? ['unzip', ['-Z', '-1', archivePath]] : ['tar', ['-tf', archivePath]];
+        return spawnSync(cmd, args, { encoding: 'utf8' }).stdout.split('\n').filter(Boolean);
+    }
+
+    it.each(CASES)('packs every directory and file of a %s in name order', (_, filename, bytes) => {
+        expect(rawNames(prepareIn('order', filename, bytes))).toEqual(ALL_NAMES);
+    });
+
+    it('records no owner in a tar archive', () => {
+        const archivePath = prepareIn('owner', CASES[1][1], CASES[1][2]);
+        const owners = spawnSync('tar', ['--numeric-owner', '-tvf', archivePath], { encoding: 'utf8' })
+            .stdout.split('\n').filter(Boolean).map(line => line.split(/\s+/)[1]);
+
+        expect(owners).toEqual(ALL_NAMES.map(() => '0/0'));
+    });
+
+    it('records no extra field in a zip archive', () => {
+        const archivePath = prepareIn('extra', CASES[5][1], CASES[5][2]);
+        const lengths = spawnSync('unzip', ['-Z', '-v', archivePath], { encoding: 'utf8' })
+            .stdout.match(/length of extra field:\s+\d+ bytes/g);
+
+        expect(lengths).toEqual(ALL_NAMES.map(() => expect.stringMatching(/:\s+0 bytes$/)));
+    });
+
+    // 02:30 on 14 March 2021 does not exist where clocks went forward that
+    // night, so a zip prepared in that zone would come out with another time.
+    it('gives one digest for a zip whatever time zone the runner is set to', () => {
+        const bytes = zip(WITH_DIRS, { dosTime: (2 << 11) | (30 << 5), dosDate: (41 << 9) | (3 << 5) | 14 });
+        const digests = ['EST5EDT,M3.2.0,M11.1.0', 'UTC0'].map((zone, index) => {
+            vi.stubEnv('TZ', zone);
+            return sha256(prepareIn(`zone-${index}`, CASES[5][1], bytes));
+        });
+
+        expect(digests[1]).toBe(digests[0]);
+    });
+});
+
+describe('settleDirectoryTimes', () => {
+    const at = seconds => new Date(seconds * 1000);
+    const mtime = relative => fs.statSync(path.join(root, 'tree', relative)).mtimeMs / 1000;
+
+    function put(relative, seconds, { dir = false } = {}) {
+        const full = path.join(root, 'tree', relative);
+        if (dir) {
+            fs.mkdirSync(full, { recursive: true });
+        } else {
+            fs.mkdirSync(path.dirname(full), { recursive: true });
+            fs.writeFileSync(full, 'x');
+        }
+        fs.utimesSync(full, at(seconds), at(seconds));
+    }
+
+    it('gives a directory the latest time of what it holds and leaves an empty one alone', () => {
+        put('pkg/R/a', 100);
+        put('pkg/R/b', 300);
+        put('pkg/libs/x64/pkg.so', 200);
+        put('pkg/DESCRIPTION', 50);
+        put('pkg/empty', 7000, { dir: true });
+        put('pkg/libs', 9000, { dir: true });
+
+        const latest = settleDirectoryTimes(path.join(root, 'tree'));
+
+        expect(mtime('pkg/R')).toBe(300);
+        expect(mtime('pkg/libs/x64')).toBe(200);
+        expect(mtime('pkg/libs')).toBe(200);
+        expect(mtime('pkg/empty')).toBe(7000);
+        expect(mtime('pkg')).toBe(7000);
+        expect(latest).toBe(7000 * 1000);
+        expect(mtime('pkg/R/a')).toBe(100);
+    });
+
+    it('reports an empty directory as holding nothing', () => {
+        put('pkg', 100, { dir: true });
+
+        expect(settleDirectoryTimes(path.join(root, 'tree', 'pkg'))).toBeNull();
     });
 });
 

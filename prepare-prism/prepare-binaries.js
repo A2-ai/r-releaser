@@ -156,11 +156,17 @@ function assertSafeMembers(archivePath, ext) {
     return listing.names;
 }
 
+// A zip records local time. unzip and zip run in one fixed zone, so a member's
+// time comes back out as it went in whatever zone the runner is set to.
+function zipEnv() {
+    return { ...process.env, TZ: 'UTC' };
+}
+
 function extractArchive(archivePath, destDir, ext) {
     if (isTar(ext)) {
         run('tar', ['xf', archivePath, '-C', destDir]);
     } else if (ext === '.zip') {
-        run('unzip', ['-q', '-o', archivePath, '-d', destDir]);
+        run('unzip', ['-q', '-o', archivePath, '-d', destDir], { env: zipEnv() });
     }
 }
 
@@ -181,14 +187,53 @@ function assertPlainTree(rootDir, dir = rootDir) {
     }
 }
 
-function repackArchive(archivePath, sourceDir, ext) {
-    // Get the top-level entries to pack
-    const entries = fs.readdirSync(sourceDir);
-    if (isTar(ext)) {
-        run('tar', ['czf', archivePath, '--', ...entries], { cwd: sourceDir });
-    } else if (ext === '.zip') {
-        run('zip', ['-qr', archivePath, '--', ...entries], { cwd: sourceDir });
+// Every path under dir, relative to rootDir, each directory before what it
+// holds and names in code-unit order.
+function sortedTree(rootDir, dir = rootDir) {
+    const paths = [];
+    for (const name of fs.readdirSync(dir).sort()) {
+        const full = path.join(dir, name);
+        paths.push(path.relative(rootDir, full));
+        if (fs.lstatSync(full).isDirectory()) {
+            paths.push(...sortedTree(rootDir, full));
+        }
     }
+    return paths;
+}
+
+// Packs sourceDir so that the same tree gives the same bytes: members in a
+// fixed order, and nothing recorded about who packed them or when.
+function repackArchive(archivePath, sourceDir, ext) {
+    if (isTar(ext)) {
+        const entries = fs.readdirSync(sourceDir).sort();
+        run('tar', ['--sort=name', '--owner=0', '--group=0', '--numeric-owner', '-czf', archivePath, '--', ...entries], { cwd: sourceDir });
+    } else if (ext === '.zip') {
+        const members = sortedTree(sourceDir);
+        run('zip', ['-q', '-X', archivePath, '-@'], { cwd: sourceDir, env: zipEnv(), input: `${members.join('\n')}\n` });
+    }
+}
+
+// Extraction leaves a directory with the current time when the archive does
+// not list it, and tar does too when it lists the directory before files that
+// come later in the archive. Repacking would record that time, so each
+// directory is given the latest time of what it holds; an empty one keeps the
+// time extraction gave it. Returns the latest time in dir, or null if empty.
+function settleDirectoryTimes(dir) {
+    let latest = null;
+    for (const name of fs.readdirSync(dir)) {
+        const full = path.join(dir, name);
+        const stats = fs.lstatSync(full);
+        let time = stats.mtimeMs;
+        if (stats.isDirectory()) {
+            const within = settleDirectoryTimes(full);
+            if (within !== null) {
+                time = within;
+                fs.utimesSync(full, new Date(time), new Date(time));
+            }
+        }
+        latest = latest === null ? time : Math.max(latest, time);
+    }
+    return latest;
 }
 
 function lstatIfPresent(filePath) {
@@ -268,8 +313,11 @@ function processEntry(downloadDir, filename, entry) {
         }
 
         const content = fs.readFileSync(descPath, 'utf8');
+        const { atime, mtime } = fs.statSync(descPath);
         const remove = MANAGED_FIELDS.filter(name => !(name in fields));
         fs.writeFileSync(descPath, updateDescription(content, { set: fields, remove }), 'utf8');
+        fs.utimesSync(descPath, atime, mtime);
+        settleDirectoryTimes(tmpDir);
 
         // Re-archive, replacing the original
         fs.unlinkSync(archivePath);
@@ -351,6 +399,7 @@ module.exports = {
     assertPlainTree,
     findDescription,
     repackArchive,
+    settleDirectoryTimes,
     processEntry,
     prepareBinaries,
 };

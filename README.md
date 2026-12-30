@@ -111,6 +111,8 @@ In order, it:
 
 The directory is prepared in place. It reads archive listings as GNU tar and Info-ZIP print them, so it runs on Linux runners.
 
+Preparing the same binary twice gives the same bytes, so a re-run uploads an archive PRISM already holds instead of a conflicting one. A rewritten archive lists its members in name order, with an entry for every directory, records owner 0 and no zip extra fields, and keeps each file's time. A directory that holds anything takes the latest time of what it holds. This holds for the same versions of `tar`, `gzip` and `zip`: a runner image that changes one of them can change the bytes.
+
 | Input | Default | Notes |
 |---|---|---|
 | `assets_dir` | required | Directory that directly holds `manifest.json` and every asset it names, and nothing else |

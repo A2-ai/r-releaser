@@ -78,6 +78,10 @@ describe.skipIf(!toolsAvailable)('upload-prism upload step', () => {
             'uploaded-count': '1',
             'failed-count': '0',
             'uploaded-assets': JSON.stringify([LINUX]),
+            'stored-assets': JSON.stringify([LINUX]),
+            'unchanged-assets': '[]',
+            'covered-assets': '[]',
+            'kept-existing-assets': '[]',
         });
         expect(result.status).toBe(0);
     });
@@ -99,9 +103,16 @@ describe('upload-prism action', () => {
             .toEqual(['package_name', 'retry_count', 'no_sys_deps', 'force']);
     });
 
-    it('maps every output to the upload step, as deploy-prism does', () => {
-        const deployPrism = parse(fs.readFileSync(path.join(actionDir, '..', 'deploy-prism', 'action.yml'), 'utf8'));
-        expect(action.outputs).toEqual(deployPrism.outputs);
+    it('maps every output to the upload step', () => {
+        expect(Object.fromEntries(Object.entries(action.outputs).map(([name, output]) => [name, output.value]))).toEqual({
+            'uploaded-count': '${{ steps.upload.outputs.uploaded-count }}',
+            'failed-count': '${{ steps.upload.outputs.failed-count }}',
+            'uploaded-assets': '${{ steps.upload.outputs.uploaded-assets }}',
+            'stored-assets': '${{ steps.upload.outputs.stored-assets }}',
+            'unchanged-assets': '${{ steps.upload.outputs.unchanged-assets }}',
+            'covered-assets': '${{ steps.upload.outputs.covered-assets }}',
+            'kept-existing-assets': '${{ steps.upload.outputs.kept-existing-assets }}',
+        });
     });
 
     it('passes every input to the upload step except through the token mask', () => {

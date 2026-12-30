@@ -55,7 +55,8 @@ const ZIP_UNIX_MODE = { file: 0o100644, dir: 0o040755, symlink: 0o120777 };
 
 // members: [{ name, type: 'file' | 'dir' | 'symlink', data, target }]
 // A symlink's target is stored as the member's content, as zip(1) -y does.
-function zip(members) {
+// dosTime and dosDate are the MS-DOS time and date every member records.
+function zip(members, { dosTime = 0, dosDate = 0x21 } = {}) {
     const locals = [];
     const centrals = [];
     let offset = 0;
@@ -67,7 +68,8 @@ function zip(members) {
         const local = Buffer.alloc(30);
         local.writeUInt32LE(0x04034b50, 0);
         local.writeUInt16LE(10, 4);
-        local.writeUInt16LE(0x21, 12);
+        local.writeUInt16LE(dosTime, 10);
+        local.writeUInt16LE(dosDate, 12);
         local.writeUInt32LE(crc, 14);
         local.writeUInt32LE(body.length, 18);
         local.writeUInt32LE(body.length, 22);
@@ -77,7 +79,8 @@ function zip(members) {
         central.writeUInt32LE(0x02014b50, 0);
         central.writeUInt16LE((3 << 8) | 30, 4);
         central.writeUInt16LE(10, 6);
-        central.writeUInt16LE(0x21, 14);
+        central.writeUInt16LE(dosTime, 12);
+        central.writeUInt16LE(dosDate, 14);
         central.writeUInt32LE(crc, 16);
         central.writeUInt32LE(body.length, 20);
         central.writeUInt32LE(body.length, 24);

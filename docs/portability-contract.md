@@ -86,7 +86,7 @@ symbol-version requirements against (the planned follow-on).
 
 ## Scope and failure semantics
 
-The contract applies to linux binaries only. deploy-prism never flags source or
+The contract applies to linux binaries only. upload-prism never flags source or
 non-linux uploads, and a `no_sys_deps` claim on a non-linux build-bin run is ignored
 with a warning.
 
@@ -105,7 +105,7 @@ gating only:
 | no | cannot run | Build passes with a warning; no portability fields written (absent means unknown). |
 | no | clean | Build passes with a notice that the package is eligible for `no_sys_deps`. |
 
-deploy-prism sends `?no_sys_deps=true` only when its own `no_sys_deps` input is true
+upload-prism sends `?no_sys_deps=true` only when its own `no_sys_deps` input is true
 **and** the manifest entry confirms `no_sys_deps: true`. A manifest recording `false`,
 or lacking the field (built by an older build-bin, or an unclaimed build where
 verification could not run), produces a warning and the flag is not sent — the upload

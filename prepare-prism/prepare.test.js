@@ -9,7 +9,6 @@ import { tarGz, zip } from './archive-fixtures.js';
 import { runAgainstStub, hasTools } from '../upload-prism/stub-prism.js';
 
 const SCRIPT = path.join(import.meta.dirname, 'prepare.js');
-const LEGACY_SCRIPT = path.join(import.meta.dirname, 'prepare-binaries.js');
 const UPLOAD_SCRIPT = path.join(import.meta.dirname, '..', 'upload-prism', 'upload.sh');
 
 // Rewriting a binary runs tar, unzip and zip, which differ between systems.
@@ -111,7 +110,6 @@ function uploadPrepared(preparedDir, env = {}) {
     return runAgainstStub({
         argv: ['bash', UPLOAD_SCRIPT],
         env: {
-            UPLOAD_MODE: 'inventory',
             UPLOAD_DIR: preparedDir,
             PRISM_API_URL: '{API}',
             AUTH_TOKEN: 'secret-token',
@@ -304,6 +302,31 @@ describe('prepare.js refuses, leaving the directory as it found it,', () => {
     });
 });
 
+describe('prepare.js given a skip rule that matches no binary', () => {
+    it('refuses, naming every such rule, before any file changes', () => {
+        stage([SOURCE, DOCS, LINUX]);
+        const before = snapshot();
+        const result = runPrepare({ skip: 'linux, windows, ubuntu22+arm64' });
+
+        expect(result.stdout).toContain('::error::skip rule "windows" matches no binary in the manifest');
+        expect(result.stdout).toContain('::error::skip rule "ubuntu22+arm64" matches no binary in the manifest');
+        expect(result.stdout).not.toContain('skip rule "linux"');
+        expect(result.status).toBe(1);
+        expect(result.output).toBe('');
+        expect(snapshot()).toEqual(before);
+    });
+
+    it('reports a changed asset before it reports the rule', () => {
+        stage([SOURCE, LINUX]);
+        fs.appendFileSync(inAssets(LINUX), 'x');
+        const result = runPrepare({ skip: 'windows' });
+
+        expect(result.stdout).toContain('sha256 differs from the one manifest.json records');
+        expect(result.stdout).not.toContain('matches no binary');
+        expect(result.status).toBe(1);
+    });
+});
+
 describe.skipIf(!onLinux)('prepare.js with binaries', () => {
     const ALL = [SOURCE, DOCS, LINUX, MACOS, WINDOWS];
 
@@ -351,6 +374,27 @@ describe.skipIf(!onLinux)('prepare.js with binaries', () => {
         expect(fs.readdirSync(assets).sort()).toEqual([SOURCE, DOCS, LINUX, 'manifest.json', 'prepared-inventory.json'].sort());
     });
 
+    it('skips by arch and leaves the skipped binary out of the inventory', () => {
+        stage(ALL);
+        const result = runPrepare({ skip: 'arm64' });
+
+        expect(result.status).toBe(0);
+        const inventory = readJson('prepared-inventory.json');
+        expect(inventory.skipped).toEqual({ [MACOS]: { rule: 'arm64' } });
+        expect(inventory.files).not.toHaveProperty(MACOS);
+        expect(fs.existsSync(inAssets(MACOS))).toBe(false);
+    });
+
+    it('accepts overlapping rules, recording the first that matches', () => {
+        stage(ALL);
+        const result = runPrepare({ skip: 'linux, ubuntu22, x64+linux' });
+
+        expect(result.stdout).not.toContain('matches no binary');
+        expect(result.stdout).not.toContain('::warning::');
+        expect(result.status).toBe(0);
+        expect(readJson('prepared-inventory.json').skipped).toEqual({ [LINUX]: { rule: 'linux' } });
+    });
+
     it('leaves no inventory when a binary cannot be prepared', () => {
         const hostile = tarGz([...PACKAGE, { name: 'pkg/link', type: 'symlink', target: '/etc/passwd' }]);
         stage([SOURCE, LINUX], { assetSet: { ...ASSETS, [LINUX]: { bytes: hostile, entry: ASSETS[LINUX].entry } } });
@@ -376,9 +420,9 @@ describe.skipIf(!canUpload)('upload-prism, given what prepare.js prepared,', () 
 
         expect(result.requests.map(r => [r.filename, r.url, r.body === preparedBody(r.filename)])).toEqual([
             [SOURCE, '/api/packages', true],
-            [DOCS, '/api/documents/pkg/versions/1.0.0', true],
             [LINUX, '/api/packages?no_sys_deps=true', true],
             [MACOS, '/api/packages', true],
+            [DOCS, '/api/packages/pkg/versions/1.0.0/docs', true],
         ]);
         expect(result.outputs['uploaded-count']).toBe('4');
         expect(result.status).toBe(0);
@@ -410,26 +454,6 @@ describe.skipIf(!canUpload)('upload-prism, given what prepare.js prepared,', () 
         expect(result.stdout).toContain('::error::prepared_dir does not directly hold a readable prepared-inventory.json');
         expect(result.requests).toEqual([]);
         expect(result.status).toBe(1);
-    });
-});
-
-describe('prepare-binaries.js, as deploy-prism runs it,', () => {
-    it('writes no prepared inventory', () => {
-        stage([SOURCE, DOCS]);
-        const result = runPrepare({ script: LEGACY_SCRIPT, argv: [assets] });
-
-        expect(result.status).toBe(0);
-        expect(fs.readdirSync(assets).sort()).toEqual([SOURCE, DOCS, 'manifest.json'].sort());
-    });
-
-    it.skipIf(!onLinux)('rewrites binaries and deletes skipped ones as before, still with no inventory', () => {
-        stage([SOURCE, LINUX, WINDOWS]);
-        const result = runPrepare({ script: LEGACY_SCRIPT, argv: [assets], skip: 'windows' });
-
-        expect(result.status).toBe(0);
-        expect(result.stdout).toContain(`Skipping ${WINDOWS}: matched skip rule "windows"; removed from upload set`);
-        expect(fs.readdirSync(assets).sort()).toEqual([SOURCE, LINUX, 'manifest.json'].sort());
-        expect(fs.readFileSync(inAssets(LINUX)).equals(ASSETS[LINUX].bytes)).toBe(false);
     });
 });
 

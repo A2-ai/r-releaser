@@ -68,8 +68,8 @@ describe('action run: scripts', () => {
         expect(actionFiles).toContain('deploy-prism/action.yml');
     });
 
-    it('scans every run: step in deploy-prism', () => {
-        expect(expressionLinesPerRunStep(read('deploy-prism/action.yml')).length).toBeGreaterThanOrEqual(5);
+    it('scans every run: step of an action', () => {
+        expect(expressionLinesPerRunStep(read('upload-prism/action.yml'))).toHaveLength(2);
     });
 
     it('contain no ${{ }} expressions; inputs go through env:', () => {

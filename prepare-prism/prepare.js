@@ -15,7 +15,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { validateManifest } = require('../shared/manifest-schema');
 const { sha256File } = require('../shared/digest');
-const { parseSkipRules, prepareBinaries } = require('./prepare-binaries');
+const { parseSkipRules, unmatchedSkipRules, prepareBinaries } = require('./prepare-binaries');
 
 const MANIFEST = 'manifest.json';
 const INVENTORY = 'prepared-inventory.json';
@@ -128,6 +128,10 @@ function main() {
     const skipRules = parseSkipRules(process.env.SKIP_RULES);
     if (skipRules.length > 0) {
         console.log(`Skip rules: ${skipRules.map(tokens => tokens.join('+')).join(', ')}`);
+    }
+    const unmatched = unmatchedSkipRules(manifest, skipRules);
+    if (unmatched.length > 0) {
+        refuse(unmatched.map(tokens => `skip rule "${tokens.join('+')}" matches no binary in the manifest`));
     }
     console.log(`Preparing ${names.length} manifest entries...`);
     let outcome;

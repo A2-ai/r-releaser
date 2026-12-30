@@ -27909,7 +27909,7 @@ const { parseDescriptionFile, updateManifest, withDigest } = __nccwpck_require__
 const { defaultAssetName, buildSite, tarDocs, checkTarballSize } = __nccwpck_require__(5848);
 
 // Builds the package's pkgdown site and packs it into a tarball that
-// deploy-prism posts to PRISM's docs endpoint.
+// upload-prism posts to PRISM's docs endpoint.
 try {
     const libraryPath = core.getInput('library');
     const workingDir = core.getInput('working_dir') || '.';

@@ -1,23 +1,37 @@
 name: 'Create PRISM edition'
-description: 'Creates an immutable edition for a versioned release in PRISM'
+description: 'Creates the immutable edition of one package version in the registry named after the package'
 
 inputs:
   prism_api_url:
-    description: 'Base URL of the PRISM API'
+    description: 'Base URL of the PRISM API, ending in /api/v1'
     required: true
   auth_token:
-    description: 'Bearer token for authenticating with PRISM'
+    description: >-
+      PRISM token. It needs registry:create_edition on the registry named after the
+      package, and registry:update_edition as well when latest is true and the registry
+      already has a latest edition
     required: true
   package_name:
-    description: 'Package name for registry path'
+    description: 'Package name. A registry of the same name and type "individual package" must exist; a PRISM administrator creates it'
     required: true
   package_version:
-    description: 'Version string (e.g. 1.2.0)'
+    description: 'Version PRISM already holds (e.g. 1.2.0); the edition gets the same name'
     required: true
   latest:
-    description: 'Whether to mark as latest edition'
+    description: "If true, also bring the registry's latest edition up to date"
     required: false
     default: 'false'
+  platform_ids:
+    description: >-
+      The platforms the edition subscribes to: "all" for every platform PRISM has when the
+      edition is created, or a comma-separated list of platform ids of that PRISM deployment.
+      The edition serves a binary only on these. An existing edition is not changed.
+    required: false
+    default: 'all'
+  retry_count:
+    description: 'Maximum attempts per request on 429, 5xx and network errors'
+    required: false
+    default: '3'
 
 runs:
   using: 'composite'
@@ -39,102 +53,8 @@ runs:
         PACKAGE_NAME: ${{ inputs.package_name }}
         PACKAGE_VERSION: ${{ inputs.package_version }}
         LATEST: ${{ inputs.latest }}
+        PLATFORM_IDS: ${{ inputs.platform_ids }}
+        RETRY_COUNT: ${{ inputs.retry_count }}
       run: |
         set -euo pipefail
-
-        RESPONSE_FILE=$(mktemp "${RUNNER_TEMP}/create-edition-response.XXXXXX")
-
-        echo "::group::Create edition (package: ${PACKAGE_NAME}, version: ${PACKAGE_VERSION})"
-
-        # 1. Ensure registry exists
-        REGISTRY_ENDPOINT="${PRISM_API_URL}/registries/${PACKAGE_NAME}"
-        echo "Checking if registry exists: ${REGISTRY_ENDPOINT}"
-
-        REGISTRY_CODE=$(curl -s -w "%{http_code}" -o "${RESPONSE_FILE}" \
-          -X GET "${REGISTRY_ENDPOINT}" \
-          -H "Content-Type: application/json" \
-          -H "Authorization: Bearer ${AUTH_TOKEN}")
-
-        if [ "${REGISTRY_CODE}" -eq 404 ]; then
-          echo "Registry does not exist. Creating..."
-          PAYLOAD=$(jq -n '{ "registry_type": "individual package" }')
-
-          CREATE_CODE=$(curl -s -w "%{http_code}" -o "${RESPONSE_FILE}" \
-            -X POST "${REGISTRY_ENDPOINT}" \
-            -H "Content-Type: application/json" \
-            -H "Authorization: Bearer ${AUTH_TOKEN}" \
-            -d "${PAYLOAD}")
-
-          if [ "${CREATE_CODE}" = "409" ]; then
-            echo "Registry already exists (HTTP 409); continuing"
-          elif [ "${CREATE_CODE}" -lt 200 ] || [ "${CREATE_CODE}" -ge 300 ]; then
-            echo "::error::Failed to create registry (HTTP ${CREATE_CODE})"
-            cat "${RESPONSE_FILE}"
-            exit 1
-          else
-            echo "Registry created (HTTP ${CREATE_CODE})"
-          fi
-        elif [ "${REGISTRY_CODE}" -eq 200 ]; then
-          echo "Registry exists"
-        else
-          echo "::error::Failed to check registry (HTTP ${REGISTRY_CODE})"
-          cat "${RESPONSE_FILE}"
-          exit 1
-        fi
-
-        # 2. Check edition does not already exist
-        EDITION_ENDPOINT="${PRISM_API_URL}/registries/${PACKAGE_NAME}/editions/${PACKAGE_VERSION}"
-        echo "Checking if edition exists: ${EDITION_ENDPOINT}"
-
-        EDITION_CODE=$(curl -s -w "%{http_code}" -o "${RESPONSE_FILE}" \
-          -X GET "${EDITION_ENDPOINT}" \
-          -H "Content-Type: application/json" \
-          -H "Authorization: Bearer ${AUTH_TOKEN}")
-
-        if [ "${EDITION_CODE}" -eq 200 ]; then
-          echo "::notice::Edition ${PACKAGE_VERSION} already exists — skipping creation"
-          echo "::endgroup::"
-          exit 0
-        elif [ "${EDITION_CODE}" -ne 404 ]; then
-          echo "::error::Failed to check edition (HTTP ${EDITION_CODE})"
-          cat "${RESPONSE_FILE}"
-          exit 1
-        fi
-
-        # 3. Create the edition
-        if [ "${LATEST}" = "true" ]; then
-          echo "Setting latest=true"
-          EDITION_ENDPOINT="${EDITION_ENDPOINT}?latest=true"
-        fi
-
-        PAYLOAD=$(jq -n \
-          --arg name "${PACKAGE_NAME}" \
-          --arg version "${PACKAGE_VERSION}" \
-          '{
-            mutable: false,
-            packages: [
-              {
-                name: $name,
-                version: $version
-              }
-            ]
-          }')
-
-        echo "Posting edition to: ${EDITION_ENDPOINT}"
-        echo "Payload:"
-        echo "${PAYLOAD}" | jq .
-
-        CREATE_EDITION_CODE=$(curl -s -w "%{http_code}" -o "${RESPONSE_FILE}" \
-          -X POST "${EDITION_ENDPOINT}" \
-          -H "Content-Type: application/json" \
-          -H "Authorization: Bearer ${AUTH_TOKEN}" \
-          -d "${PAYLOAD}")
-
-        if [ "${CREATE_EDITION_CODE}" -lt 200 ] || [ "${CREATE_EDITION_CODE}" -ge 300 ]; then
-          echo "::error::Failed to create edition (HTTP ${CREATE_EDITION_CODE})"
-          cat "${RESPONSE_FILE}"
-          exit 1
-        fi
-        echo "Edition created successfully (HTTP ${CREATE_EDITION_CODE})"
-
-        echo "::endgroup::"
+        bash "${GITHUB_ACTION_PATH}/create-edition.sh"

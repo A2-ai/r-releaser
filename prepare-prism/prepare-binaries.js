@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 'use strict';
 
 const fs = require('node:fs');
@@ -6,7 +5,6 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const os = require('node:os');
 const { updateDescription } = require('../shared/description');
-const { validateManifest } = require('../shared/manifest-schema');
 const { linux_id_map: LINUX_ID_MAP, codename_aliases: CODENAME_ALIASES } = require('../shared/platforms.json');
 
 const MANAGED_FIELDS = ['OS', 'Arch', 'LinkedTo'];
@@ -24,7 +22,7 @@ function mapOs(osField, osCodename) {
     }
 
     // Linux: split codename into name + version number
-    // e.g. "ubuntu22" -> "ubuntu 22", "alma8" -> "almalinux 8", "rhel9" -> "redhat 9"
+    // e.g. "alma8" -> "almalinux 8", "rhel9" -> "redhat 9"
     const match = osCodename.match(/^([a-z]+)(\d+)$/);
     if (!match) {
         throw new Error(`Invalid os_codename for linux binary: "${osCodename}"`);
@@ -158,11 +156,17 @@ function assertSafeMembers(archivePath, ext) {
     return listing.names;
 }
 
+// A zip records local time. unzip and zip run in one fixed zone, so a member's
+// time comes back out as it went in whatever zone the runner is set to.
+function zipEnv() {
+    return { ...process.env, TZ: 'UTC' };
+}
+
 function extractArchive(archivePath, destDir, ext) {
     if (isTar(ext)) {
         run('tar', ['xf', archivePath, '-C', destDir]);
     } else if (ext === '.zip') {
-        run('unzip', ['-q', '-o', archivePath, '-d', destDir]);
+        run('unzip', ['-q', '-o', archivePath, '-d', destDir], { env: zipEnv() });
     }
 }
 
@@ -183,14 +187,53 @@ function assertPlainTree(rootDir, dir = rootDir) {
     }
 }
 
-function repackArchive(archivePath, sourceDir, ext) {
-    // Get the top-level entries to pack
-    const entries = fs.readdirSync(sourceDir);
-    if (isTar(ext)) {
-        run('tar', ['czf', archivePath, '--', ...entries], { cwd: sourceDir });
-    } else if (ext === '.zip') {
-        run('zip', ['-qr', archivePath, '--', ...entries], { cwd: sourceDir });
+// Every path under dir, relative to rootDir, each directory before what it
+// holds and names in code-unit order.
+function sortedTree(rootDir, dir = rootDir) {
+    const paths = [];
+    for (const name of fs.readdirSync(dir).sort()) {
+        const full = path.join(dir, name);
+        paths.push(path.relative(rootDir, full));
+        if (fs.lstatSync(full).isDirectory()) {
+            paths.push(...sortedTree(rootDir, full));
+        }
     }
+    return paths;
+}
+
+// Packs sourceDir so that the same tree gives the same bytes: members in a
+// fixed order, and nothing recorded about who packed them or when.
+function repackArchive(archivePath, sourceDir, ext) {
+    if (isTar(ext)) {
+        const entries = fs.readdirSync(sourceDir).sort();
+        run('tar', ['--sort=name', '--owner=0', '--group=0', '--numeric-owner', '-czf', archivePath, '--', ...entries], { cwd: sourceDir });
+    } else if (ext === '.zip') {
+        const members = sortedTree(sourceDir);
+        run('zip', ['-q', '-X', archivePath, '-@'], { cwd: sourceDir, env: zipEnv(), input: `${members.join('\n')}\n` });
+    }
+}
+
+// Extraction leaves a directory with the current time when the archive does
+// not list it, and tar does too when it lists the directory before files that
+// come later in the archive. Repacking would record that time, so each
+// directory is given the latest time of what it holds; an empty one keeps the
+// time extraction gave it. Returns the latest time in dir, or null if empty.
+function settleDirectoryTimes(dir) {
+    let latest = null;
+    for (const name of fs.readdirSync(dir)) {
+        const full = path.join(dir, name);
+        const stats = fs.lstatSync(full);
+        let time = stats.mtimeMs;
+        if (stats.isDirectory()) {
+            const within = settleDirectoryTimes(full);
+            if (within !== null) {
+                time = within;
+                fs.utimesSync(full, new Date(time), new Date(time));
+            }
+        }
+        latest = latest === null ? time : Math.max(latest, time);
+    }
+    return latest;
 }
 
 function lstatIfPresent(filePath) {
@@ -270,8 +313,11 @@ function processEntry(downloadDir, filename, entry) {
         }
 
         const content = fs.readFileSync(descPath, 'utf8');
+        const { atime, mtime } = fs.statSync(descPath);
         const remove = MANAGED_FIELDS.filter(name => !(name in fields));
         fs.writeFileSync(descPath, updateDescription(content, { set: fields, remove }), 'utf8');
+        fs.utimesSync(descPath, atime, mtime);
+        settleDirectoryTimes(tmpDir);
 
         // Re-archive, replacing the original
         fs.unlinkSync(archivePath);
@@ -296,8 +342,7 @@ function parseSkipRules(raw) {
 }
 
 function tokenMatchesEntry(token, entry) {
-    // A token matches if it equals the entry's os, os_codename, or r_version.
-    return [entry.os, entry.os_codename, entry.r_version]
+    return [entry.os, entry.os_codename, entry.arch, entry.r_version]
         .some(v => typeof v === 'string' && v.toLowerCase() === token);
 }
 
@@ -306,13 +351,19 @@ function matchSkipRule(entry, skipRules) {
     return skipRules.find(tokens => tokens.every(t => tokenMatchesEntry(t, entry))) || null;
 }
 
+// The rules that match no binary in the manifest. A rule shadowed by an earlier
+// one still matches, so it is not listed.
+function unmatchedSkipRules(manifest, skipRules) {
+    const binaries = Object.values(manifest).filter(entry => entry.type === 'binary');
+    return skipRules.filter(tokens => !binaries.some(entry => tokens.every(t => tokenMatchesEntry(t, entry))));
+}
+
 // Rewrites the DESCRIPTION of every binary in downloadDir, in place, and
 // deletes the binaries a skip rule matches. Returns the names it rewrote and,
 // for each name it deleted, the rule that matched.
 function prepareBinaries(downloadDir, manifest, skipRules) {
     const transformed = [];
     const skipped = new Map();
-    const matchedRules = new Set();
     for (const [filename, entry] of Object.entries(manifest)) {
         if (entry.type !== 'binary') {
             console.log(`  Skipping ${filename}: type=${entry.type}`);
@@ -320,7 +371,6 @@ function prepareBinaries(downloadDir, manifest, skipRules) {
         }
         const rule = matchSkipRule(entry, skipRules);
         if (rule) {
-            matchedRules.add(rule);
             const archivePath = path.join(downloadDir, filename);
             if (fs.existsSync(archivePath)) {
                 fs.unlinkSync(archivePath);
@@ -332,45 +382,7 @@ function prepareBinaries(downloadDir, manifest, skipRules) {
         processEntry(downloadDir, filename, entry);
         transformed.push(filename);
     }
-
-    for (const rule of skipRules) {
-        if (!matchedRules.has(rule)) {
-            console.log(`::warning::skip rule "${rule.join('+')}" did not match any manifest entry`);
-        }
-    }
     return { transformed, skipped };
-}
-
-function main() {
-    const downloadDir = process.argv[2];
-    if (!downloadDir) {
-        console.error('Usage: prepare-binaries.js <download-dir>');
-        process.exit(1);
-    }
-
-    const manifestPath = path.join(downloadDir, 'manifest.json');
-    if (!fs.existsSync(manifestPath)) {
-        console.error(`manifest.json not found in ${downloadDir}`);
-        process.exit(1);
-    }
-
-    const skipRules = parseSkipRules(process.env.SKIP_RULES);
-    if (skipRules.length > 0) {
-        console.log(`Skip rules: ${skipRules.map(tokens => tokens.join('+')).join(', ')}`);
-    }
-
-    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-    const problems = validateManifest(manifest);
-    if (problems.length > 0) {
-        console.error(`manifest.json is invalid:\n${problems.join('\n')}`);
-        process.exit(1);
-    }
-    console.log(`Processing ${Object.keys(manifest).length} manifest entries...`);
-    prepareBinaries(downloadDir, manifest, skipRules);
-}
-
-if (require.main === module) {
-    main();
 }
 
 module.exports = {
@@ -380,12 +392,14 @@ module.exports = {
     buildDescriptionFields,
     parseSkipRules,
     matchSkipRule,
+    unmatchedSkipRules,
     zipMemberLines,
     assertSafeListing,
     assertSafeMembers,
     assertPlainTree,
     findDescription,
     repackArchive,
+    settleDirectoryTimes,
     processEntry,
     prepareBinaries,
 };

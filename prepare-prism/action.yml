@@ -11,9 +11,10 @@ inputs:
   skip:
     description: >-
       Comma-separated skip rules. Each rule is one or more tokens joined with "+" (AND);
-      rules are OR-ed. Tokens match a manifest entry's os, os_codename, or r_version.
-      e.g. "windows+4.3, ubuntu22, 4.2" skips windows builds on R 4.3, all ubuntu22 builds,
-      and all R 4.2 builds.
+      rules are OR-ed. Tokens match a binary's os, os_codename, arch, or r_version in the
+      manifest. e.g. "windows+4.3, ubuntu22, arm64" skips windows builds on R 4.3, all
+      ubuntu22 builds, and all arm64 builds. A rule that matches no binary in the manifest
+      fails the step before anything is changed.
     required: false
     default: ''
   require_digests:

@@ -5,10 +5,10 @@ GitHub Actions for building R packages into source tarballs and platform binarie
 These actions are consumed by the workflow templates in [A2-ai/r-package-workflows](https://github.com/A2-ai/r-package-workflows). A typical release run sequences them as:
 
 ```
-build-src ──► build-bin (once per platform) ──► merge-manifests ──► deploy-prism ──► create-edition / update-edition
+build-src ──► build-bin (once per platform) ──► merge-manifests ──► prepare-prism ──► upload-prism ──► create-edition / update-edition
 ```
 
-Deployment has two forms. `deploy-prism` does it in one job. `prepare-prism` and `upload-prism` split it across two, so that the job holding the PRISM token never opens an archive:
+Deployment is split across two jobs, so that the job holding the PRISM token never opens an archive:
 
 ```
 ... ──► merge-manifests ──► prepare-prism (no token) ──► upload-prism (token) ──► create-edition / update-edition
@@ -59,7 +59,7 @@ Outputs: `tarball_path`, `tarball_name`, `manifest_path`, `linking_to_deps` (JSO
 
 Runs `R CMD INSTALL --build` on the source tarball, names the product `{pkg}_{ver}_{platform}_{arch}_{rminor}{ext}`, resolves each `LinkingTo` dependency's version from the installed library, and **merges** a `binary` entry into the manifest (an existing manifest at `manifest_path` is preserved, not overwritten).
 
-The platform tag embeds the `/etc/os-release` `ID` plus major version (e.g. `linux_almalinux8`). Building on a distro that is not listed in [`shared/platforms.json`](shared/platforms.json) fails immediately, because `deploy-prism` would be unable to map the binary later.
+The platform tag embeds the `/etc/os-release` `ID` plus major version (e.g. `linux_almalinux8`). Building on a distro that is not listed in [`shared/platforms.json`](shared/platforms.json) fails immediately, because `prepare-prism` would be unable to map the binary later.
 
 On linux, every shared object in the installed package is verified against the [portability contract](docs/portability-contract.md) (a static `readelf` read of `DT_NEEDED`), and the result is recorded in the manifest as `no_sys_deps`, alongside the highest required `GLIBC_` version as `glibc_max`. When verification cannot run, a claimed build fails and an unclaimed build warns and records neither field.
 
@@ -96,13 +96,7 @@ Collects per-job manifests (uploaded as workflow artifacts) from `manifest_dir` 
 
 ### deploy-prism
 
-The single-job deployment path, kept for workflows that have not moved to [`prepare-prism`](#prepare-prism) and [`upload-prism`](#upload-prism). It unpacks and repacks archives in the job that holds the PRISM token, which is what the split avoids. Its inputs, outputs and behaviour are unchanged.
-
-Downloads all assets of a GitHub Release, validates `manifest.json` (which must be one of the assets), rewrites each binary's embedded `DESCRIPTION` with canonical `OS`/`Arch`/`LinkedTo` fields, and uploads every asset to `{prism_api_url}/packages`. Assets whose manifest entry is a `docs` entry go to `{prism_api_url}/documents/{package}/versions/{version}` instead, with the same raw `application/octet-stream` body (`no_sys_deps`/`force` never apply to them); an asset with no manifest entry is still posted to `/packages`. Retries 429/5xx/network errors with doubling backoff; 409 responses count as idempotent success (a `covered_by_existing` 409 warns and can be resolved with `force: true` alongside `no_sys_deps`).
-
-Key inputs: `prism_api_url`, `auth_token`, `release_tag` (required); `package_name`, `retry_count`, `dry_run`, `skip` (comma-OR/plus-AND rules over os/os_codename/r_version), `no_sys_deps`, `force`.
-
-`?no_sys_deps=true` is sent only when the `no_sys_deps` input is true **and** the asset's manifest entry records `no_sys_deps: true` from build-bin's verifier; a manifest recording `false` or lacking the field (older build-bin, or build-time verification could not run) warns and uploads unflagged.
+Retired. It deployed in a single job, unpacking archives beside the PRISM token. The action now fails at once with a message naming its replacement, [`prepare-prism`](#prepare-prism) followed by [`upload-prism`](#upload-prism). A workflow that still calls it has to be regenerated with the current gh-prism.
 
 ### prepare-prism
 
@@ -112,15 +106,17 @@ In order, it:
 
 1. Validates `manifest.json`.
 2. Checks the directory against the manifest before changing anything: every entry has a file, every other file has an entry, each is a regular file with no other link, and each recorded `sha256` matches.
-3. Rewrites each binary's embedded `DESCRIPTION` and deletes the binaries a `skip` rule matches, with the same code and archive checks as `deploy-prism`.
+3. Rewrites each binary's embedded `DESCRIPTION` and deletes the binaries a `skip` rule matches.
 4. Writes [`prepared-inventory.json`](#the-prepared-inventory) last, so a run that stops part-way leaves a directory `upload-prism` refuses.
 
-The directory is prepared in place. Like `deploy-prism`, it reads archive listings as GNU tar and Info-ZIP print them, so it runs on Linux runners.
+The directory is prepared in place. It reads archive listings as GNU tar and Info-ZIP print them, so it runs on Linux runners.
+
+Preparing the same binary twice gives the same bytes, so a re-run uploads an archive PRISM already holds instead of a conflicting one. A rewritten archive lists its members in name order, with an entry for every directory, records owner 0 and no zip extra fields, and keeps each file's time. A directory that holds anything takes the latest time of what it holds. This holds for the same versions of `tar`, `gzip` and `zip`: a runner image that changes one of them can change the bytes.
 
 | Input | Default | Notes |
 |---|---|---|
 | `assets_dir` | required | Directory that directly holds `manifest.json` and every asset it names, and nothing else |
-| `skip` | — | Skip rules, as for `deploy-prism` |
+| `skip` | — | Comma-separated skip rules. Tokens joined with `+` must all match; a binary is skipped when any rule matches. Tokens match a binary's `os`, `os_codename`, `arch` or `r_version` in the manifest, e.g. `windows+4.3, ubuntu22, arm64`. A rule that matches no binary fails the step before anything is changed |
 | `require_digests` | `false` | `true` fails when a manifest entry records no `sha256`. With `false`, an entry without one is not compared; an entry that records one is always compared |
 
 Output: `prepared_dir`, the absolute path of the prepared directory.
@@ -138,23 +134,93 @@ Before any request it checks the directory against `prepared-inventory.json` and
 - a file the inventory does not name, a named file that is missing, and a file whose `sha256` differs from the inventory's;
 - an inventory that disagrees with the manifest, or that names nothing to upload.
 
-It then uploads each file the inventory names, routed by the entry recorded there, with the same endpoints, `no_sys_deps`/`force` rules, retries and 409 handling as `deploy-prism`. Any failure exits non-zero.
+It then uploads each file the inventory names, routed by the entry recorded there, as a raw `application/octet-stream` body, against PRISM's unified API (`prism_api_url` ends in `/api/v1`). Source and binary assets go to `{prism_api_url}/packages`; `docs` assets go to `{prism_api_url}/packages/{package}/versions/{version}/docs`. Sources are sent first, then binaries, then docs, by name within each.
 
-Key inputs: `prism_api_url`, `auth_token`, `prepared_dir` (required); `package_name`, `retry_count`, `no_sys_deps`, `force`. Outputs: `uploaded-count`, `failed-count`, `uploaded-assets`, as for `deploy-prism`.
+What PRISM answers decides the outcome of each asset:
+
+| Response | Asset | Outcome | Output |
+|---|---|---|---|
+| 201 | any | stored | `stored-assets` |
+| 200 | source, binary | PRISM already holds the same content | `unchanged-assets` |
+| 200 | docs | failure: PRISM answers 201 whenever it stores docs | |
+| 409 `covered_by_existing` | binary | not stored: a lower-glibc `no_sys_deps` archive covers it (warning) | `covered-assets` |
+| 409 `checksum_mismatch` | binary | not stored: PRISM holds a different archive and keeps it (warning naming both hashes) | `kept-existing-assets` |
+| 409 `checksum_mismatch` | source | failure: PRISM keeps the source already published for that version, so the change has to be published as a new version | |
+| any other 409 | any | failure | |
+| any other 2xx, any 3xx | any | failure, not retried | |
+| any other 4xx | any | failure, showing PRISM's `error` and `message` | |
+| 429, 5xx, no complete response | any | retried with doubling backoff up to `retry_count` attempts, then failure | |
+
+A redirect is never followed, so the token is sent only to `prism_api_url`. A source that fails ends the run: nothing after it is sent. After any other failure the remaining assets are still uploaded. Any failure exits non-zero.
+
+`?no_sys_deps=true` is sent only for a linux binary, when the `no_sys_deps` input is true **and** the entry records `no_sys_deps: true` from build-bin's verifier; an entry recording `false` or lacking the field warns and uploads unflagged. `force` adds `force=true` to those requests and has no effect without `no_sys_deps`.
+
+Key inputs: `prism_api_url`, `auth_token`, `prepared_dir` (required); `package_name`, `retry_count`, `no_sys_deps`, `force`. Outputs: `stored-assets`, `unchanged-assets`, `covered-assets` and `kept-existing-assets` (JSON arrays of file names, one per outcome above); `uploaded-assets` and `uploaded-count` (all four together); `failed-count` (assets not attempted after a failed source are not counted).
 
 `prepared_dir` must be the directory that directly holds `prepared-inventory.json`. When the prepared directory reaches this job as a workflow artifact, check where the download step put it: it can be a subdirectory named after the artifact.
 
 ### create-edition
 
-Ensures an "individual package" registry named after the package exists, then creates an **immutable** edition `{package}/{version}` (optionally `?latest=true`). Exits successfully if the edition already exists.
+Creates the **immutable** edition `{package}/{version}` in the registry named after the package, against PRISM's unified API. Run it after `upload-prism`: PRISM must already hold the version.
+
+The registry must exist, with type `individual package`. Only a PRISM administrator can create one, so a missing registry fails the step.
+
+| Input | Default | Notes |
+|---|---|---|
+| `prism_api_url`, `auth_token`, `package_name`, `package_version` | required | The token needs `registry:create_edition` on the package's registry |
+| `latest` | `false` | `true` also brings the registry's `latest` edition up to date. Once that edition exists the token needs `registry:update_edition` too |
+| `platform_ids` | `all` | The platforms the edition subscribes to: `all`, or a comma-separated list of platform ids of that PRISM deployment |
+| `retry_count` | `3` | Attempts per request on 429, 5xx and network errors |
+
+An edition serves a binary only on a platform it subscribes to. `all` means every platform PRISM has when the edition is created, whether or not this release built for it, so a binary uploaded later can be served too. A platform PRISM adds afterwards is not included.
+
+A package with `LinkingTo` dependencies gets no binary in an edition until the edition pins the hash of what the binary was built against. The action reads the hashes from the binaries PRISM holds and sends one per R version. If the binaries for one R version carry different hashes it fails before creating anything, and names the binaries that carry each hash.
+
+The pins are set once, when the edition is created. A binary of such a package that is uploaded later is served only if the edition already pins its hash for its R version. One for an R version that had no binary at that time, or one built against other versions of the linked packages, is not served. Serving it takes a forced update of the edition, which this action never makes.
+
+An edition that already exists is left as it is and the step succeeds, so a re-run is safe; `latest` and `platform_ids` then have no effect. In both cases the log lists the platforms the edition serves the version on. Where it serves none although PRISM holds a binary that fits, the step prints a warning and still succeeds.
 
 ### update-edition
 
-GET-modify-PUT of an existing **mutable** edition: bumps this package's version, drops its `linkedToHash` so the server re-resolves binaries, and preserves everything else. It can only bump a package that is already a member of the edition — it cannot add one. Retries the whole GET→PUT cycle on 429/5xx/network errors (`retry_count`, default 3).
+Replaces one version of a package in an existing **mutable** edition, against PRISM's unified API, and leaves everything else in the edition as it was. Run it after `upload-prism`: PRISM must already hold the version.
+
+| Input | Default | Notes |
+|---|---|---|
+| `prism_api_url`, `auth_token`, `registry`, `edition`, `package_name`, `package_version` | required | The token needs `registry:update_edition` on the registry |
+| `replaces` | empty | The version to take out. Needed only when the edition holds more than one current version of the package |
+| `retry_count` | `3` | Attempts per read, and for the whole update, on 429, 5xx and network errors |
+
+What it does depends on the package's current versions in the edition, that is, those not archived:
+
+| The edition holds | Result |
+|---|---|
+| the requested version | Nothing is written and the step succeeds, so a re-run is safe. `replaces` is then ignored |
+| one other version | It is replaced |
+| several other versions | Fails naming them, unless `replaces` names one of them |
+| none | Fails: the action cannot add a package to an edition |
+
+It also fails, writing nothing, when the requested version is older than the one it would replace, when `replaces` names a version that is not current, and when the edition is missing or immutable.
+
+The other versions are sent back by name and version alone, so PRISM keeps their pins, and the edition keeps its platforms. The new version's pins are read from the binaries PRISM holds, as in [`create-edition`](#create-edition), for the R versions of the edition's platforms. After the update the action reads the edition back and fails unless the new version is current, the replaced one is archived and the other current versions are those it sent.
+
+**A failed step does not mean that nothing changed.** The error says which it was, and so does the output `edition-written`, which is set on failure too:
+
+| `edition-written` | Meaning |
+|---|---|
+| `true` | PRISM confirmed the update. If the step failed, the check after it did |
+| `unknown` | An update was sent and its answer was lost, so this run may have made the change. The step succeeds when it then finds the edition as it wanted it |
+| `false` | No update was sent, or PRISM refused it |
+
+PRISM checks every pin in the edition against the versions the edition holds, and the action has no way around that check. It therefore refuses, before anything changes:
+
+- a package built against another version of a `LinkingTo` package than the edition holds, or, in a registry of type `repository`, against one the edition does not hold at all;
+- a package that another member of the edition links to, because that member is pinned to the old version. This needs an administrator, or one update of both members.
+
+Do not let two runs update the same edition at once. Each reads the edition and sends all of it back, so the later one can undo the earlier one's change.
 
 ## The manifest
 
-`manifest.json` is a JSON object keyed by release-asset filename, defined by [`shared/schemas/manifest.schema.json`](shared/schemas/manifest.schema.json) and validated at merge and deploy time by the dependency-free checker in [`shared/manifest-schema.js`](shared/manifest-schema.js). Source entries carry provenance metadata (`GitOrigin`, `GitSHA`, `PrismRemote*`); binary entries carry `os`, `os_codename`, `arch`, `r_version`, and `linked_to`, plus the optional portability fields `no_sys_deps` and `glibc_max` on linux builds; docs entries are just `package`, `version`, and `type: "docs"`, which is how deploy-prism knows to route the asset to the docs endpoint. Every entry also carries `sha256`, the digest of the file as the build action wrote it; manifests from versions that did not record it have none.
+`manifest.json` is a JSON object keyed by release-asset filename, defined by [`shared/schemas/manifest.schema.json`](shared/schemas/manifest.schema.json) and validated at merge and deploy time by the dependency-free checker in [`shared/manifest-schema.js`](shared/manifest-schema.js). Source entries carry provenance metadata (`GitOrigin`, `GitSHA`, `PrismRemote*`); binary entries carry `os`, `os_codename`, `arch`, `r_version`, and `linked_to`, plus the optional portability fields `no_sys_deps` and `glibc_max` on linux builds; docs entries are just `package`, `version`, and `type: "docs"`, which is how [`upload-prism`](#upload-prism) knows to route the asset to the docs endpoint. Every entry also carries `sha256`, the digest of the file as the build action wrote it; manifests from versions that did not record it have none.
 
 Releases built before the build actions recorded `sha256` stay as they are. Their manifests carry no digests, so a workflow that sets `require_digests: true` does not deploy them, and that requirement is not relaxed for them. Maintainers are not asked to rebuild or re-release them.
 
@@ -199,7 +265,7 @@ npm test        # vitest across all packages
 npm run bundle  # rebuild every action's dist/ with ncc — commit the result
 ```
 
-CI enforces tests, up-to-date `dist/` bundles, and actionlint. The JS actions run from their ncc bundles (`dist/index.js`); `prepare-prism/prepare.js` and `prepare-prism/prepare-binaries.js` run unbundled and therefore must not require anything outside `node:` builtins and `../shared`. `upload-prism` runs `upload.sh` and `check-inventory.jq`, which must not call `node` or an archive tool; `action-run-scripts.test.js` holds both actions to their side of the split.
+CI enforces tests, up-to-date `dist/` bundles, and actionlint. The JS actions run from their ncc bundles (`dist/index.js`); `prepare-prism/prepare.js` and `prepare-prism/prepare-binaries.js` run unbundled and therefore must not require anything outside `node:` builtins and `../shared`. `upload-prism` runs `upload.sh` and `check-inventory.jq`, and `create-edition` runs `create-edition.sh` and `update-edition` runs `update-edition.sh` and `plan.jq`, both with `shared/prism-request.sh` and `shared/linked-to-pins.jq`; none of them may call `node` or an archive tool. `deploy-split.test.js` holds each action to its side of the split.
 
 ## Versioning
 

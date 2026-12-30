@@ -45,17 +45,9 @@ function parseOutputs(text) {
     }));
 }
 
-// argv: the command to run. env: added to the script's environment, with
-// {API} replaced by the stub's base URL. respond(request, index) returns
-// { status, body } for the index-th request, or { drop: true } to close the
-// connection without answering. tools: { name: body } puts a shell script in
-// front of each named tool; the body runs with the tool's arguments, "$REAL"
-// is the tool it stands in for and "$0.calls" is a file it may count its calls
-// in. A body that does not exit hands over to the real tool.
-async function runAgainstStub({ argv, env = {}, respond = () => ({ status: 200 }), tools = {} }) {
-    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'stub-prism-'));
-    const requests = [];
-    const server = http.createServer((req, res) => {
+// Records each request a server receives and answers it with respond.
+function recording(requests, respond, context) {
+    return http.createServer((req, res) => {
         const chunks = [];
         req.on('data', chunk => chunks.push(chunk));
         req.on('end', () => {
@@ -68,18 +60,44 @@ async function runAgainstStub({ argv, env = {}, respond = () => ({ status: 200 }
                 body: Buffer.concat(chunks).toString('latin1'),
             };
             requests.push(request);
-            const { status = 200, body = '', drop = false } = respond(request, requests.length - 1);
+            const { status = 201, body = '', headers = {}, drop = false, truncated = false } = respond(request, requests.length - 1, context);
             if (drop) {
                 req.socket.destroy();
                 return;
             }
-            res.writeHead(status, { 'Content-Type': 'application/json', Connection: 'close' });
+            if (truncated) {
+                res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) + 64 });
+                res.write(body, () => req.socket.destroy());
+                return;
+            }
+            res.writeHead(status, { 'Content-Type': 'application/json', Connection: 'close', ...headers });
             res.end(body);
         });
     });
+}
+
+// argv: the command to run. env: added to the script's environment, with
+// {API} replaced by the stub's base URL. respond(request, index, { elsewhere })
+// returns { status, body, headers } for the index-th request, or
+// { drop: true } to close the connection without answering, or
+// { status, body, truncated: true } to close it after the headers and a body
+// shorter than the length they declare. elsewhere is the
+// base URL of a second origin, which answers 201 and whose requests come back
+// as elsewhereRequests. tools: { name: body } puts a shell script in front of
+// each named tool; the body runs with the tool's arguments, "$REAL" is the tool
+// it stands in for and "$0.calls" is a file it may count its calls in. A body
+// that does not exit hands over to the real tool.
+async function runAgainstStub({ argv, env = {}, respond = () => ({ status: 201 }), tools = {} }) {
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'stub-prism-'));
+    const requests = [];
+    const elsewhereRequests = [];
+    const context = {};
+    const server = recording(requests, respond, context);
+    const second = recording(elsewhereRequests, () => ({ status: 201 }), context);
 
     try {
         const api = `http://127.0.0.1:${await listen(server)}/api`;
+        context.elsewhere = `http://127.0.0.1:${await listen(second)}/api`;
         const bin = path.join(scratch, 'bin');
         const sleepLog = path.join(scratch, 'sleeps');
         const outputFile = path.join(scratch, 'github-output');
@@ -112,11 +130,12 @@ async function runAgainstStub({ argv, env = {}, respond = () => ({ status: 200 }
             ...result,
             api,
             requests,
+            elsewhereRequests,
             outputs: parseOutputs(fs.readFileSync(outputFile, 'utf8')),
             sleeps: fs.readFileSync(sleepLog, 'utf8').split('\n').filter(Boolean),
         };
     } finally {
-        await new Promise(resolve => server.close(resolve));
+        await Promise.all([server, second].map(each => new Promise(resolve => each.close(resolve))));
         fs.rmSync(scratch, { recursive: true, force: true });
     }
 }

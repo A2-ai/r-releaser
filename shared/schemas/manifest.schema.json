@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://raw.githubusercontent.com/A2-ai/r-releaser/main/shared/schemas/manifest.schema.json",
   "title": "r-releaser manifest",
-  "description": "Metadata sidecar produced by build-src/build-bin/build-docs, merged by merge-manifests, attached to the GitHub Release as manifest.json, and consumed by deploy-prism. Keys are release asset filenames; values describe the artifact. Runtime validation is implemented dependency-free in shared/manifest-schema.js and must be kept in sync with this file.",
+  "description": "Metadata sidecar produced by build-src/build-bin/build-docs, merged by merge-manifests, attached to the GitHub Release as manifest.json, and consumed by prepare-prism and upload-prism. Keys are release asset filenames; values describe the artifact. Runtime validation is implemented dependency-free in shared/manifest-schema.js and must be kept in sync with this file.",
   "type": "object",
   "propertyNames": {
     "description": "A bare file name. manifest.json and prepared-inventory.json travel beside the assets and cannot be assets themselves.",
@@ -69,7 +69,7 @@
     },
     "docsEntry": {
       "type": "object",
-      "description": "Written by build-docs for the pkgdown site tarball. deploy-prism posts these assets to {prism_api_url}/documents/{package}/versions/{version} instead of /packages.",
+      "description": "Written by build-docs for the pkgdown site tarball. upload-prism posts these assets to {prism_api_url}/packages/{package}/versions/{version}/docs instead of /packages.",
       "required": ["package", "version", "type"],
       "properties": {
         "package": { "$ref": "#/definitions/packageName" },

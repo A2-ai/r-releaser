@@ -42,14 +42,26 @@ inputs:
 
 outputs:
   uploaded-count:
-    description: 'Number of successfully uploaded assets'
+    description: 'Number of assets whose upload succeeded: stored, unchanged, covered or kept-existing'
     value: ${{ steps.upload.outputs.uploaded-count }}
   failed-count:
-    description: 'Number of failed asset uploads'
+    description: 'Number of failed asset uploads. Assets not attempted after a failed source are not counted'
     value: ${{ steps.upload.outputs.failed-count }}
   uploaded-assets:
-    description: 'JSON array of successfully uploaded asset filenames'
+    description: 'JSON array of the filenames counted by uploaded-count'
     value: ${{ steps.upload.outputs.uploaded-assets }}
+  stored-assets:
+    description: 'JSON array of the filenames PRISM stored (HTTP 201)'
+    value: ${{ steps.upload.outputs.stored-assets }}
+  unchanged-assets:
+    description: 'JSON array of the source and binary filenames PRISM already held with the same content (HTTP 200)'
+    value: ${{ steps.upload.outputs.unchanged-assets }}
+  covered-assets:
+    description: 'JSON array of the binaries not stored because a lower-glibc no_sys_deps archive covers them (HTTP 409 covered_by_existing)'
+    value: ${{ steps.upload.outputs.covered-assets }}
+  kept-existing-assets:
+    description: 'JSON array of the binaries not stored because PRISM holds a different archive and keeps it (HTTP 409 checksum_mismatch)'
+    value: ${{ steps.upload.outputs.kept-existing-assets }}
 
 runs:
   using: 'composite'
@@ -73,7 +85,6 @@ runs:
         PACKAGE_NAME: ${{ inputs.package_name }}
         NO_SYS_DEPS: ${{ inputs.no_sys_deps }}
         FORCE: ${{ inputs.force }}
-        UPLOAD_MODE: inventory
       run: |
         set -euo pipefail
         bash "${GITHUB_ACTION_PATH}/upload.sh"

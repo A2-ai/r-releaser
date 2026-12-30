@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
 #
-# Uploads release assets to PRISM. Every input comes from the environment:
+# Uploads a directory prepared by prepare-prism to PRISM. Every input comes
+# from the environment:
 #
-#   UPLOAD_MODE     where the file list and each file's routing come from:
-#                   legacy (the directory and manifest.json) or inventory
-#                   (prepared-inventory.json, checked against the directory)
-#   UPLOAD_DIR      directory holding the assets and manifest.json
+#   UPLOAD_DIR      directory holding prepared-inventory.json, manifest.json
+#                   and the files the inventory names
 #   PRISM_API_URL   base URL of the PRISM API
 #   AUTH_TOKEN      bearer token
 #   RETRY_COUNT     maximum upload attempts per file
@@ -25,37 +24,13 @@ MANIFEST="${UPLOAD_DIR}/manifest.json"
 INVENTORY="${UPLOAD_DIR}/prepared-inventory.json"
 INVENTORY_CHECKS="$(dirname "${BASH_SOURCE[0]}")/check-inventory.jq"
 
-# A mode is two functions. <mode>_list_files appends the names to upload to
-# upload_names. <mode>_route sets route_type, route_package, route_version,
-# route_os and route_no_sys_deps ("true", "false" or "absent") for one name.
-
-# Legacy mode uploads every regular file in the directory except manifest.json
-# and routes each by its manifest entry. A file with no entry, or a lookup that
-# fails, is uploaded as a package with no flags.
-legacy_list_files() {
-  local file file_name
-  for file in "${UPLOAD_DIR}"/*; do
-    [ -f "${file}" ] || continue
-    file_name="$(basename "${file}")"
-    if [ "${file_name}" != "manifest.json" ]; then
-      upload_names+=("${file_name}")
-    fi
-  done
-}
-
-legacy_route() {
-  local file_name="$1"
-  route_type=$(jq -r --arg f "${file_name}" '.[$f].type // empty' "${MANIFEST}" 2>/dev/null || true)
-  route_package=$(jq -r --arg f "${file_name}" '.[$f].package // empty' "${MANIFEST}" 2>/dev/null || true)
-  route_version=$(jq -r --arg f "${file_name}" '.[$f].version // empty' "${MANIFEST}" 2>/dev/null || true)
-  route_os=$(jq -r --arg f "${file_name}" '.[$f].os // empty' "${MANIFEST}" 2>/dev/null || true)
-  route_no_sys_deps=$(jq -r --arg f "${file_name}" 'if .[$f] | has("no_sys_deps") then .[$f].no_sys_deps | tostring else "absent" end' "${MANIFEST}" 2>/dev/null || echo "absent")
-}
-
-# Inventory mode uploads exactly the files prepared-inventory.json names and
-# routes each by the entry recorded there. inventory_check exits before any
-# request unless the directory is what the inventory describes.
+# Exactly the files prepared-inventory.json names are uploaded, each routed by
+# the entry recorded there: sources first, then binaries, then docs, so a
+# refused source ends the run before anything built from it is sent.
+# inventory_check exits before any request unless the directory is what the
+# inventory describes.
 inventory_names=()
+inventory_types=()
 
 inventory_check() {
   if [ -z "${UPLOAD_DIR}" ]; then
@@ -122,14 +97,17 @@ inventory_check() {
 
   # The names are read once, with the status checked, and that one list is both
   # verified here and uploaded: a loop fed by <(jq ...) cannot see jq fail.
-  local listed file_name
-  if ! listed=$(jq -r '.files | keys[]' "${INVENTORY}"); then
+  local listed line file_name
+  if ! listed=$(jq -r '.files | to_entries
+      | sort_by((.value.entry.type | if . == "source" then 0 elif . == "binary" then 1 else 2 end), .key)
+      | .[] | "\(.value.entry.type)\t\(.key)"' "${INVENTORY}"); then
     echo "::error::Could not list the files in prepared-inventory.json"
     exit 1
   fi
-  while IFS= read -r file_name; do
-    if [ -n "${file_name}" ]; then
-      inventory_names+=("${file_name}")
+  while IFS= read -r line; do
+    if [ -n "${line}" ]; then
+      inventory_types+=("${line%%$'\t'*}")
+      inventory_names+=("${line#*$'\t'}")
     fi
   done <<< "${listed}"
   if [ "${#inventory_names[@]}" -eq 0 ]; then
@@ -151,47 +129,47 @@ inventory_check() {
   fi
 }
 
-inventory_list_files() {
-  upload_names+=("${inventory_names[@]}")
-}
-
-inventory_route() {
+# Sets route_package, route_version, route_os and route_no_sys_deps ("true",
+# "false" or "absent") for one name.
+route() {
   local entry
   entry=$(jq -c --arg f "$1" '.files[$f].entry' "${INVENTORY}") || return 1
-  route_type=$(jq -r '.type' <<< "${entry}") || return 1
   route_package=$(jq -r '.package' <<< "${entry}") || return 1
   route_version=$(jq -r '.version' <<< "${entry}") || return 1
   route_os=$(jq -r 'if (.os | type) == "string" then .os else "" end' <<< "${entry}") || return 1
   route_no_sys_deps=$(jq -r 'if has("no_sys_deps") then .no_sys_deps | tostring else "absent" end' <<< "${entry}") || return 1
 }
 
-case "${UPLOAD_MODE}" in
-  legacy)
-    list_files=legacy_list_files
-    route=legacy_route
-    ;;
-  inventory)
-    inventory_check
-    list_files=inventory_list_files
-    route=inventory_route
-    ;;
-  *)
-    echo "::error::Unknown UPLOAD_MODE '${UPLOAD_MODE}'"
-    exit 1
-    ;;
-esac
+inventory_check
 
-# Retry policy:
-# - 2xx: success
-# - 409: idempotent success (already uploaded)
-# - 4xx (except 429): non-retryable failure
-# - 429 and non-4xx failures (e.g., 5xx/network): retry with backoff
+# Response text as annotation data: a line break in it would otherwise start a
+# log line the runner could read as a workflow command.
+escaped() {
+  local text="$1"
+  text="${text//'%'/%25}"
+  text="${text//$'\r'/%0D}"
+  text="${text//$'\n'/%0A}"
+  printf '%s' "${text}"
+}
+
+# A string field of a JSON response, or nothing: an error body need not be JSON.
+# For wording a failure only; no outcome is decided from it.
+response_field() {
+  escaped "$(jq -r --arg field "$2" \
+    'if type == "object" and (.[$field] | type) == "string" then .[$field] else empty end' \
+    <<< "$1" 2> /dev/null || true)"
+}
+
+# Sends one file and sets outcome to stored, unchanged, covered or
+# kept-existing. Only 429, 5xx and a request that got no response are retried.
 post_file() {
   local file_path="$1"
   local file_name="$2"
   local url="$3"
+  local asset_type="$4"
   local attempt=0
   local wait_seconds=2
+  outcome=""
 
   while [ "${attempt}" -lt "${RETRY_COUNT}" ]; do
     attempt=$((attempt + 1))
@@ -199,8 +177,8 @@ post_file() {
 
     local response_file
     response_file=$(mktemp)
-    local http_code
-    http_code=$(curl --silent \
+    local http_code transfer=0
+    http_code=$(curl --disable --silent \
       --output "${response_file}" \
       --write-out "%{http_code}" \
       --connect-timeout 30 \
@@ -210,37 +188,103 @@ post_file() {
       -H "Content-Type: application/octet-stream" \
       -H "X-Filename: ${file_name}" \
       --data-binary "@${file_path}" \
-      "${url}" || true)
+      "${url}") || transfer=$?
 
     local response_body
     response_body=$(cat "${response_file}" 2>/dev/null || echo "")
     rm -f "${response_file}"
+    local shown_body
+    shown_body=$(escaped "${response_body}")
 
-    if [[ "${http_code}" =~ ^2[0-9][0-9]$ ]]; then
-      echo "  Uploaded ${file_name} (HTTP ${http_code})"
-      return 0
+    # curl reports the status it read even when the transfer then broke off,
+    # so the status of an incomplete response decides nothing but a redirect.
+    if [ "${transfer}" -ne 0 ] && [[ ! "${http_code}" =~ ^3[0-9][0-9]$ ]]; then
+      http_code="000"
     fi
 
-    # Treat duplicate uploads as idempotent success, but surface the
-    # conflict variant so covered_by_existing (fixable with force=true)
-    # is distinguishable from a plain re-upload.
-    if [ "${http_code}" = "409" ]; then
-      local conflict
-      conflict=$(echo "${response_body}" | jq -r '.error // empty' 2>/dev/null || true)
-      if [ "${conflict}" = "covered_by_existing" ]; then
-        echo "::warning::${file_name} was NOT ingested (HTTP 409 covered_by_existing) - a lower-glibc no_sys_deps archive already covers it. Re-run with force=true to ingest anyway. Response: ${response_body}"
-      else
-        echo "::warning::${file_name} already exists on server (HTTP 409${conflict:+ ${conflict}}); treating as success. Response: ${response_body}"
-      fi
-      return 0
-    fi
+    case "${http_code}" in
+      201)
+        echo "  Stored ${file_name} (HTTP 201)"
+        outcome="stored"
+        return 0
+        ;;
+      200)
+        # PRISM answers 201 for every docs upload it stores, a replacement
+        # included, so a 200 is no evidence that the docs were stored.
+        if [ "${asset_type}" = "docs" ]; then
+          echo "::error::${file_name}: PRISM answered HTTP 200 to a docs upload, which it answers with 201 when the docs are stored - ${shown_body}"
+          return 1
+        fi
+        echo "  ${file_name} is already stored with the same content (HTTP 200)"
+        outcome="unchanged"
+        return 0
+        ;;
+      409)
+        # One parse decides the conflict, and only from a body that is a
+        # single JSON object.
+        local verdict kind existing uploaded covering_os covering_glibc
+        if ! verdict=$(jq -s -r --arg type "${asset_type}" '
+            def shown: if type == "string" and length > 0 then . else "not given" end;
+            if length != 1 or (.[0] | type) != "object" then error("not one object") else .[0] end
+            | [ (if $type == "binary" and .error == "covered_by_existing" then "covered"
+                 elif $type == "binary" and .error == "checksum_mismatch" then "kept-existing"
+                 elif $type == "source" and .error == "checksum_mismatch" then "source-mismatch"
+                 else "unrecognised" end),
+                (.existing_archive_hash | shown),
+                (.uploaded_archive_hash | shown),
+                (.covering_os_release
+                  | if type == "object" then [.distribution, .version] | map(strings) | join(" ") else "" end
+                  | shown),
+                (.covering_build_glibc | shown) ]
+            | @tsv' <<< "${response_body}" 2> /dev/null); then
+          verdict="unrecognised"
+        fi
+        IFS=$'\t' read -r kind existing uploaded covering_os covering_glibc <<< "${verdict}"
+        local hashes
+        hashes="existing_archive_hash $(escaped "${existing}"), uploaded_archive_hash $(escaped "${uploaded}")"
+        case "${kind}" in
+          covered)
+            # The response is not shown whole: PRISM's message recommends
+            # ?force=true, and being covered is a normal outcome.
+            echo "::warning::${file_name} was NOT ingested (HTTP 409 covered_by_existing) - PRISM already holds a lower-glibc portable binary that covers this upload. No re-upload is needed. Existing binary: OS $(escaped "${covering_os}"), glibc $(escaped "${covering_glibc}"), ${hashes}."
+            outcome="covered"
+            return 0
+            ;;
+          kept-existing)
+            echo "::warning::${file_name} was NOT stored (HTTP 409 checksum_mismatch) - PRISM already holds a different archive for this binary and keeps it (${hashes})."
+            outcome="kept-existing"
+            return 0
+            ;;
+          source-mismatch)
+            echo "::error::${file_name} was refused (HTTP 409 checksum_mismatch) - PRISM keeps the source already published for this version and does not replace it (${hashes}). Publish the change as a new version."
+            return 1
+            ;;
+        esac
+        local code message
+        code=$(response_field "${response_body}" error)
+        message=$(response_field "${response_body}" message)
+        echo "::error::${file_name} was refused with a conflict this action does not recognise: HTTP 409${code:+ ${code}} - ${message:-${shown_body}}"
+        return 1
+        ;;
+      429 | 5[0-9][0-9] | 000 | "") ;;
+      3[0-9][0-9])
+        echo "::error::${file_name}: PRISM answered with a redirect (HTTP ${http_code}), which is not followed because the request carries the token. Check prism_api_url."
+        return 1
+        ;;
+      *)
+        local code message
+        code=$(response_field "${response_body}" error)
+        message=$(response_field "${response_body}" message)
+        echo "::error::Non-retryable upload failure for ${file_name}: HTTP ${http_code}${code:+ ${code}} - ${message:-${shown_body}}"
+        return 1
+        ;;
+    esac
 
-    if [[ "${http_code}" =~ ^4[0-9][0-9]$ ]] && [ "${http_code}" != "429" ]; then
-      echo "::error::Non-retryable upload failure for ${file_name}: HTTP ${http_code} - ${response_body}"
-      return 1
+    if [ "${transfer}" -ne 0 ]; then
+      echo "::warning::Retryable upload attempt ${attempt} failed for ${file_name}: no complete response (curl exit ${transfer})"
+    else
+      echo "::warning::Retryable upload attempt ${attempt} failed for ${file_name}: HTTP ${http_code} - ${shown_body}"
     fi
-
-    echo "::warning::Retryable upload attempt ${attempt} failed for ${file_name}: HTTP ${http_code} - ${response_body}"
 
     if [ "${attempt}" -lt "${RETRY_COUNT}" ]; then
       echo "  Retrying in ${wait_seconds}s..."
@@ -255,24 +299,19 @@ post_file() {
 
 upload_file() {
   local file_name="$1"
+  local route_type="$2"
 
-  if ! "${route}" "${file_name}"; then
+  if ! route "${file_name}"; then
     echo "::error::Could not read the routing fields for ${file_name}"
     return 1
   fi
 
-  # Docs tarballs are documents, not packages: they go to
-  # /documents/{package}/versions/{version}. The request itself is the
-  # same raw octet-stream body as a package upload, so only the URL
-  # changes. no_sys_deps/force are package-only flags and never apply.
+  # Docs are sent as the same raw body as a package, to the version's docs
+  # route. no_sys_deps/force are package-only flags and never apply.
   local url="${PRISM_API_URL}/packages"
   local params=""
   if [ "${route_type}" = "docs" ]; then
-    if [ -z "${route_package}" ] || [ -z "${route_version}" ]; then
-      echo "::error::Docs entry ${file_name} has no package/version in manifest.json"
-      return 1
-    fi
-    url="${PRISM_API_URL}/documents/${route_package}/versions/${route_version}"
+    url="${PRISM_API_URL}/packages/${route_package}/versions/${route_version}/docs"
   elif [ "${NO_SYS_DEPS}" = "true" ]; then
     # declare linux binaries as portable, but only when build-bin's
     # verifier confirmed it in the manifest (docs/portability-contract.md).
@@ -296,7 +335,7 @@ upload_file() {
     fi
   fi
 
-  post_file "${UPLOAD_DIR}/${file_name}" "${file_name}" "${url}${params:+?${params}}"
+  post_file "${UPLOAD_DIR}/${file_name}" "${file_name}" "${url}${params:+?${params}}" "${route_type}"
 }
 
 if [ "${FORCE}" = "true" ] && [ "${NO_SYS_DEPS}" != "true" ]; then
@@ -305,33 +344,56 @@ fi
 
 uploaded_count=0
 failed_count=0
-uploaded_assets_file="$(mktemp)"
-upload_names=()
-"${list_files}"
+attempted_count=0
+outcomes_file="$(mktemp)"
 
 echo "::group::Upload assets (package: ${PACKAGE_NAME})"
 
-# The + expansion keeps an empty list from tripping set -u on bash before 4.4.
-for file_name in ${upload_names[@]+"${upload_names[@]}"}; do
+for index in "${!inventory_names[@]}"; do
+  file_name="${inventory_names[${index}]}"
   echo "Uploading ${file_name}..."
-  if upload_file "${file_name}"; then
+  attempted_count=$((attempted_count + 1))
+  if upload_file "${file_name}" "${inventory_types[${index}]}"; then
     uploaded_count=$((uploaded_count + 1))
-    echo "${file_name}" >> "${uploaded_assets_file}"
+    printf '%s\t%s\n' "${outcome}" "${file_name}" >> "${outcomes_file}"
   else
     failed_count=$((failed_count + 1))
+    if [ "${inventory_types[${index}]}" = "source" ]; then
+      echo "::error::Stopped at ${file_name}: nothing more is uploaded once a source fails ($((${#inventory_names[@]} - attempted_count)) asset(s) not attempted)"
+      break
+    fi
   fi
 done
 
-json_array=$(jq -R -s -c 'split("\n") | map(select(length > 0))' "${uploaded_assets_file}")
-rm -f "${uploaded_assets_file}"
+# Every asset when given no outcome, in the order uploaded.
+assets_with() {
+  jq -R -s -c --arg outcome "${1:-}" \
+    '[split("\n")[] | select(length > 0) | split("\t") | select($outcome == "" or .[0] == $outcome) | .[1]]' \
+    "${outcomes_file}"
+}
+
+uploaded_assets=$(assets_with)
+stored_assets=$(assets_with stored)
+unchanged_assets=$(assets_with unchanged)
+covered_assets=$(assets_with covered)
+kept_existing_assets=$(assets_with kept-existing)
+rm -f "${outcomes_file}"
 
 echo "::endgroup::"
-echo "Summary: ${uploaded_count} uploaded, ${failed_count} failed"
+echo "Summary: ${uploaded_count} uploaded, ${failed_count} failed, $((${#inventory_names[@]} - attempted_count)) not attempted"
+echo "  stored: ${stored_assets}"
+echo "  unchanged: ${unchanged_assets}"
+echo "  covered: ${covered_assets}"
+echo "  kept existing: ${kept_existing_assets}"
 
 {
   echo "uploaded-count=${uploaded_count}"
   echo "failed-count=${failed_count}"
-  echo "uploaded-assets=${json_array}"
+  echo "uploaded-assets=${uploaded_assets}"
+  echo "stored-assets=${stored_assets}"
+  echo "unchanged-assets=${unchanged_assets}"
+  echo "covered-assets=${covered_assets}"
+  echo "kept-existing-assets=${kept_existing_assets}"
 } >> "${GITHUB_OUTPUT}"
 
 if [ "${failed_count}" -gt 0 ]; then

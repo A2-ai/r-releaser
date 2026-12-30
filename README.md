@@ -161,7 +161,24 @@ Key inputs: `prism_api_url`, `auth_token`, `prepared_dir` (required); `package_n
 
 ### create-edition
 
-Ensures an "individual package" registry named after the package exists, then creates an **immutable** edition `{package}/{version}` (optionally `?latest=true`). Exits successfully if the edition already exists.
+Creates the **immutable** edition `{package}/{version}` in the registry named after the package, against PRISM's unified API. Run it after `upload-prism`: PRISM must already hold the version.
+
+The registry must exist, with type `individual package`. Only a PRISM administrator can create one, so a missing registry fails the step.
+
+| Input | Default | Notes |
+|---|---|---|
+| `prism_api_url`, `auth_token`, `package_name`, `package_version` | required | The token needs `registry:create_edition` on the package's registry |
+| `latest` | `false` | `true` also brings the registry's `latest` edition up to date. Once that edition exists the token needs `registry:update_edition` too |
+| `platform_ids` | `all` | The platforms the edition subscribes to: `all`, or a comma-separated list of platform ids of that PRISM deployment |
+| `retry_count` | `3` | Attempts per request on 429, 5xx and network errors |
+
+An edition serves a binary only on a platform it subscribes to. `all` means every platform PRISM has when the edition is created, whether or not this release built for it, so a binary uploaded later can be served too. A platform PRISM adds afterwards is not included.
+
+A package with `LinkingTo` dependencies gets no binary in an edition until the edition pins the hash of what the binary was built against. The action reads the hashes from the binaries PRISM holds and sends one per R version. If the binaries for one R version carry different hashes it fails before creating anything, and names the binaries that carry each hash.
+
+The pins are set once, when the edition is created. A binary of such a package that is uploaded later is served only if the edition already pins its hash for its R version. One for an R version that had no binary at that time, or one built against other versions of the linked packages, is not served. Serving it takes a forced update of the edition, which this action never makes.
+
+An edition that already exists is left as it is and the step succeeds, so a re-run is safe; `latest` and `platform_ids` then have no effect. In both cases the log lists the platforms the edition serves the version on. Where it serves none although PRISM holds a binary that fits, the step prints a warning and still succeeds.
 
 ### update-edition
 
@@ -214,7 +231,7 @@ npm test        # vitest across all packages
 npm run bundle  # rebuild every action's dist/ with ncc — commit the result
 ```
 
-CI enforces tests, up-to-date `dist/` bundles, and actionlint. The JS actions run from their ncc bundles (`dist/index.js`); `prepare-prism/prepare.js` and `prepare-prism/prepare-binaries.js` run unbundled and therefore must not require anything outside `node:` builtins and `../shared`. `upload-prism` runs `upload.sh` and `check-inventory.jq`, which must not call `node` or an archive tool; `action-run-scripts.test.js` holds both actions to their side of the split.
+CI enforces tests, up-to-date `dist/` bundles, and actionlint. The JS actions run from their ncc bundles (`dist/index.js`); `prepare-prism/prepare.js` and `prepare-prism/prepare-binaries.js` run unbundled and therefore must not require anything outside `node:` builtins and `../shared`. `upload-prism` runs `upload.sh` and `check-inventory.jq`, and `create-edition` runs `create-edition.sh` with `shared/prism-request.sh` and `shared/linked-to-pins.jq`; none of them may call `node` or an archive tool. `deploy-split.test.js` holds each action to its side of the split.
 
 ## Versioning
 

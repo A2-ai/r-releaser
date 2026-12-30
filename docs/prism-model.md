@@ -10,13 +10,13 @@ PRISM answers 201 when it stores an upload and 200 when it already holds the sam
 
 ## Registries
 
-A **registry** is a namespace for editions. `create-edition` auto-provisions a registry named after the package with `registry_type: "individual package"`. Shared registries (e.g. a team-wide `hyperion-eco`) are created out-of-band and hold multi-package editions.
+A **registry** is a namespace for editions. A package's own registry has the package's name and the type `individual package`; `create-edition` requires it and does not create it, because PRISM lets only its administrators create registries. Shared registries (e.g. a team-wide `hyperion-eco`) hold multi-package editions.
 
-- `GET/POST {api}/registries/{name}`
+- `GET {api}/registries/{name}`
 
 ## Editions
 
-An **edition** is a named, resolved snapshot inside a registry: a list of `{name, version}` packages plus a `platforms` list (`{os, r_version, codename, architecture}`) describing which binaries it serves.
+An **edition** is a named, resolved snapshot inside a registry: a list of `{name, version}` packages plus the platforms it subscribes to, named by their ids in `GET {api}/platforms`. It serves a binary only on a platform it subscribes to; created with none, it serves sources alone.
 
 - `GET/POST {api}/registries/{registry}/editions/{edition}` (`?latest=true` on POST to enter the latest-history)
 - `PUT {api}/registries/{registry}/editions/{edition}` (`?force=true` to bypass immutability/linkedToHash verification)

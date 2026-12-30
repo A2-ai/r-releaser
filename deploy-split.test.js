@@ -48,6 +48,14 @@ describe('the deploy split', () => {
         expect(mentions(shipped('upload-prism'), /\b(tar|unzip|zip|node|gh)\b/g)).toEqual([]);
     });
 
+    it('holds create-edition, which has the token too, to the same rule', () => {
+        const files = [...shipped('create-edition'), 'shared/prism-request.sh', 'shared/linked-to-pins.jq'];
+        expect(files.slice(0, 2)).toEqual(['create-edition/action.yml', 'create-edition/create-edition.sh']);
+        expect(files).toHaveLength(4);
+        expect(steps('create-edition').filter(step => 'uses' in step)).toEqual([]);
+        expect(mentions(files, /\b(tar|unzip|zip|node|gh)\b/g)).toEqual([]);
+    });
+
     it('would notice each of those words', () => {
         const words = text => text.match(/\b(tar|unzip|zip|node|gh)\b/g) || [];
         expect(words('tar -xf a; unzip b; zip c; node d; gh release download')).toEqual(['tar', 'unzip', 'zip', 'node', 'gh']);

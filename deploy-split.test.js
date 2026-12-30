@@ -48,11 +48,11 @@ describe('the deploy split', () => {
         expect(mentions(shipped('upload-prism'), /\b(tar|unzip|zip|node|gh)\b/g)).toEqual([]);
     });
 
-    it('holds create-edition, which has the token too, to the same rule', () => {
-        const files = [...shipped('create-edition'), 'shared/prism-request.sh', 'shared/linked-to-pins.jq'];
-        expect(files.slice(0, 2)).toEqual(['create-edition/action.yml', 'create-edition/create-edition.sh']);
-        expect(files).toHaveLength(4);
-        expect(steps('create-edition').filter(step => 'uses' in step)).toEqual([]);
+    it('holds the edition actions, which have the token too, to the same rule', () => {
+        expect(shipped('create-edition')).toEqual(['create-edition/action.yml', 'create-edition/create-edition.sh']);
+        expect(shipped('update-edition')).toEqual(['update-edition/action.yml', 'update-edition/plan.jq', 'update-edition/update-edition.sh']);
+        expect([...steps('create-edition'), ...steps('update-edition')].filter(step => 'uses' in step)).toEqual([]);
+        const files = [...shipped('create-edition'), ...shipped('update-edition'), 'shared/prism-request.sh', 'shared/linked-to-pins.jq'];
         expect(mentions(files, /\b(tar|unzip|zip|node|gh)\b/g)).toEqual([]);
     });
 

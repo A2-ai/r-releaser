@@ -46,4 +46,4 @@ jobs:
           args: -color
 
       - name: Run shellcheck
-        run: shellcheck setup-build-env/setup-build-env.sh upload-prism/upload.sh shared/prism-request.sh create-edition/create-edition.sh
+        run: shellcheck setup-build-env/setup-build-env.sh upload-prism/upload.sh shared/prism-request.sh create-edition/create-edition.sh update-edition/update-edition.sh

@@ -182,7 +182,41 @@ An edition that already exists is left as it is and the step succeeds, so a re-r
 
 ### update-edition
 
-GET-modify-PUT of an existing **mutable** edition: bumps this package's version, drops its `linkedToHash` so the server re-resolves binaries, and preserves everything else. It can only bump a package that is already a member of the edition — it cannot add one. Retries the whole GET→PUT cycle on 429/5xx/network errors (`retry_count`, default 3).
+Replaces one version of a package in an existing **mutable** edition, against PRISM's unified API, and leaves everything else in the edition as it was. Run it after `upload-prism`: PRISM must already hold the version.
+
+| Input | Default | Notes |
+|---|---|---|
+| `prism_api_url`, `auth_token`, `registry`, `edition`, `package_name`, `package_version` | required | The token needs `registry:update_edition` on the registry |
+| `replaces` | empty | The version to take out. Needed only when the edition holds more than one current version of the package |
+| `retry_count` | `3` | Attempts per read, and for the whole update, on 429, 5xx and network errors |
+
+What it does depends on the package's current versions in the edition, that is, those not archived:
+
+| The edition holds | Result |
+|---|---|
+| the requested version | Nothing is written and the step succeeds, so a re-run is safe. `replaces` is then ignored |
+| one other version | It is replaced |
+| several other versions | Fails naming them, unless `replaces` names one of them |
+| none | Fails: the action cannot add a package to an edition |
+
+It also fails, writing nothing, when the requested version is older than the one it would replace, when `replaces` names a version that is not current, and when the edition is missing or immutable.
+
+The other versions are sent back by name and version alone, so PRISM keeps their pins, and the edition keeps its platforms. The new version's pins are read from the binaries PRISM holds, as in [`create-edition`](#create-edition), for the R versions of the edition's platforms. After the update the action reads the edition back and fails unless the new version is current, the replaced one is archived and the other current versions are those it sent.
+
+**A failed step does not mean that nothing changed.** The error says which it was, and so does the output `edition-written`, which is set on failure too:
+
+| `edition-written` | Meaning |
+|---|---|
+| `true` | PRISM confirmed the update. If the step failed, the check after it did |
+| `unknown` | An update was sent and its answer was lost, so this run may have made the change. The step succeeds when it then finds the edition as it wanted it |
+| `false` | No update was sent, or PRISM refused it |
+
+PRISM checks every pin in the edition against the versions the edition holds, and the action has no way around that check. It therefore refuses, before anything changes:
+
+- a package built against another version of a `LinkingTo` package than the edition holds, or, in a registry of type `repository`, against one the edition does not hold at all;
+- a package that another member of the edition links to, because that member is pinned to the old version. This needs an administrator, or one update of both members.
+
+Do not let two runs update the same edition at once. Each reads the edition and sends all of it back, so the later one can undo the earlier one's change.
 
 ## The manifest
 
@@ -231,7 +265,7 @@ npm test        # vitest across all packages
 npm run bundle  # rebuild every action's dist/ with ncc — commit the result
 ```
 
-CI enforces tests, up-to-date `dist/` bundles, and actionlint. The JS actions run from their ncc bundles (`dist/index.js`); `prepare-prism/prepare.js` and `prepare-prism/prepare-binaries.js` run unbundled and therefore must not require anything outside `node:` builtins and `../shared`. `upload-prism` runs `upload.sh` and `check-inventory.jq`, and `create-edition` runs `create-edition.sh` with `shared/prism-request.sh` and `shared/linked-to-pins.jq`; none of them may call `node` or an archive tool. `deploy-split.test.js` holds each action to its side of the split.
+CI enforces tests, up-to-date `dist/` bundles, and actionlint. The JS actions run from their ncc bundles (`dist/index.js`); `prepare-prism/prepare.js` and `prepare-prism/prepare-binaries.js` run unbundled and therefore must not require anything outside `node:` builtins and `../shared`. `upload-prism` runs `upload.sh` and `check-inventory.jq`, and `create-edition` runs `create-edition.sh` and `update-edition` runs `update-edition.sh` and `plan.jq`, both with `shared/prism-request.sh` and `shared/linked-to-pins.jq`; none of them may call `node` or an archive tool. `deploy-split.test.js` holds each action to its side of the split.
 
 ## Versioning
 

@@ -18,8 +18,11 @@ A **registry** is a namespace for editions. A package's own registry has the pac
 
 An **edition** is a named, resolved snapshot inside a registry: a list of `{name, version}` packages plus the platforms it subscribes to, named by their ids in `GET {api}/platforms`. It serves a binary only on a platform it subscribes to; created with none, it serves sources alone.
 
-- `GET/POST {api}/registries/{registry}/editions/{edition}` (`?latest=true` on POST to enter the latest-history)
-- `PUT {api}/registries/{registry}/editions/{edition}` (`?force=true` to bypass immutability/linkedToHash verification)
+- `GET {api}/registries/{registry}/editions/{edition}` is a summary. What the edition holds is at `.../packages`, paged by package version with archived versions included, and its platforms are at `.../platforms`.
+- `POST {api}/registries/{registry}/editions/{edition}` creates it. `?latest=true` also brings the registry's `latest` edition up to date, in registries of type `individual package` only.
+- `PUT {api}/registries/{registry}/editions/{edition}` replaces its whole list of packages: a version left out is archived. Without platform fields it keeps its platforms. `?force=true` skips the mutability and pin checks; no action here sends it.
+
+An edition can hold several current versions of one package, for different R versions.
 
 Two kinds, by the `mutable` flag:
 
@@ -29,12 +32,14 @@ Two kinds, by the `mutable` flag:
 | Created by | `create-edition`, one per release | Out-of-band (platform team) |
 | Changed by | Never (except `PUT ?force=true`) | `update-edition` bumping one member's version |
 
-### linkedToHash
+### Pins
 
-Per package, per R version, PRISM pins which compiled binary satisfies a `LinkingTo` relationship via a `linkedToHash` map (`r_version → hash`). On `GET` it arrives as that map; a `PUT` body wants it as an array of `{r_version, hash}`. `update-edition` preserves other packages' hashes verbatim but **drops** the updated package's hash so the server re-resolves it against the freshly uploaded binaries. A hash-verification failure on PUT can be bypassed with `force`, at the cost of skipping that safety check.
+A binary of a package with `LinkingTo` dependencies records a `linked_to_hash`: a hash of the versions it was built against. An edition serves no such binary until it **pins** that hash for the package version and R version, and PRISM reports no error meanwhile. Writes send pins as `linked_to_hash: [{r_version, hash}]` on a package. An update that lists a package without the field keeps the pins it has.
+
+`create-edition` and `update-edition` pin the version they put in, with the hashes of the binaries PRISM holds at that moment. A binary uploaded later is served only if its hash is pinned already for its R version. PRISM checks every pin, those kept included, against the versions the edition holds, and refuses the write with a 400 when they disagree. So bumping a package that another member links to is refused: that member's pin was made from the old version.
 
 ## Known constraints
 
-- `update-edition` cannot add a package to an edition — the API accepts membership changes only through other channels, so the action hard-errors if the package isn't already a member. First-time inclusion in a shared edition is a manual step.
-- Edition updates are read-modify-write with no conditional-update mechanism (no ETag/If-Match). Two concurrent `update-edition` runs against the same edition can lose one update; the retry loop narrows but does not close that window. Serialize deploys into a shared edition (e.g. a per-edition concurrency group in the calling workflow).
-- The `latest` flag on edition creation is append-only history; there is no API here for demoting a latest edition.
+- `update-edition` does not add a package to an edition: it fails when the edition holds no current version of it. First-time inclusion in a shared edition is a manual step.
+- Edition updates are read-modify-write with no conditional-update mechanism (no ETag/If-Match). Two concurrent `update-edition` runs against the same edition can lose one update; reading the edition again for each attempt narrows but does not close that window. Serialize deploys into a shared edition (e.g. a per-edition concurrency group in the calling workflow).
+- `?latest=true` only moves `latest` forward: it takes the new version when that is at least as new as the one it holds, and an older version is added to it as archived. No action here moves it back.

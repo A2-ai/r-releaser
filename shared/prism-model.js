@@ -54,6 +54,43 @@ function prismModel({ platforms = PLATFORMS, archives = {}, registries = {} } = 
         return json(201, { identifier: name, registry: registry.name, mutable: body.mutable });
     }
 
+    // A version left out is archived; one listed without pins keeps those it has.
+    function updateEdition(registry, name, body) {
+        const edition = registry.editions[name];
+        if (!edition) return writeError(404, 'not_found', `Edition "${name}" does not exist in registry "${registry.name}"`);
+        if (!edition.mutable) return writeError(409, 'edition_not_mutable', 'edition is not mutable, use ?force=true to update anyway');
+        const unknown = Object.keys(body).find(key => !['mutable', 'packages', 'platform_ids', 'all_platforms'].includes(key));
+        if (unknown) return writeError(400, 'invalid_body', `unknown field \`${unknown}\``);
+        const missing = body.packages.find(pkg => !held(pkg.name, pkg.version));
+        if (missing) return writeError(400, 'bad_request', `Package "${missing.name}" version "${missing.version}" not found in database`);
+
+        const ids = body.all_platforms ? state.platforms.map(p => p.id) : body.platform_ids || edition.platforms;
+        const same = (a, b) => a.name === b.name && a.version === b.version;
+        const sent = body.packages.map(({ linked_to_hash: pins, ...pkg }) =>
+            resolve({ ...pkg, pins: pins || edition.packages.find(row => same(row, pkg))?.pins }, ids));
+        const archived = edition.packages.filter(row => !sent.some(pkg => same(row, pkg)))
+            .map(row => ({ ...row, archived: true, pins: undefined }));
+        registry.editions[name] = { mutable: body.mutable ?? edition.mutable, platforms: ids, packages: [...sent, ...archived] };
+        return json(200, { identifier: name, registry: registry.name });
+    }
+
+    // Paged by package version, by name and then newest text first. A page past
+    // the end repeats the last one, and a total of zero is left out.
+    function membership(edition, query) {
+        const size = Number(query.get('page_size') || 100);
+        if (size > 1000) return readError(400, 'Page size must be at most 1000', 'invalid page size');
+        const order = (a, b) => (a < b ? -1 : Number(a > b));
+        const rows = [...edition.packages].sort((a, b) =>
+            order(a.name.toLowerCase(), b.name.toLowerCase()) || order(b.version, a.version));
+        const page = Math.max(Math.min(Number(query.get('page_num') || 1), Math.ceil(rows.length / size)), 1);
+        const byName = new Map();
+        for (const { name, version, archived } of rows.slice((page - 1) * size, page * size)) {
+            if (!byName.has(name)) byName.set(name, { name, versions: [] });
+            byName.get(name).versions.push({ number: version, archived: archived === true });
+        }
+        return read({ packages: [...byName.values()] }, rows.length ? { page_num: page, page_size: size, total_items: rows.length } : {});
+    }
+
     function respond(request) {
         const url = new URL(request.url, 'http://prism');
         const parts = url.pathname.replace(/^\/api\//, '').split('/');
@@ -82,11 +119,13 @@ function prismModel({ platforms = PLATFORMS, archives = {}, registries = {} } = 
         if (request.method === 'POST') {
             return createEdition(registry, parts[3], JSON.parse(request.body), url.searchParams.get('latest') === 'true');
         }
+        if (request.method === 'PUT') return updateEdition(registry, parts[3], JSON.parse(request.body));
         if (!edition) return readError(404, 'edition not found', `edition ${name}/${parts[3]} not found`);
         if (parts.length === 4) return read({ identifier: parts[3], mutable: edition.mutable });
         if (parts[4] === 'platforms' && parts.length === 5) {
             return read({ platforms: edition.platforms.map(platform) });
         }
+        if (parts[4] === 'packages' && parts.length === 5) return membership(edition, url.searchParams);
         if (parts[4] === 'packages' && parts[8] === 'archives') {
             const pkg = edition.packages.find(p => p.name === parts[5] && p.version === parts[7]);
             if (!pkg) return readError(404, 'package version not found in edition', url.pathname);

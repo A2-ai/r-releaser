@@ -16,16 +16,14 @@ set -euo pipefail
 # shellcheck source=shared/prism-request.sh
 . "$(dirname "${BASH_SOURCE[0]}")/../shared/prism-request.sh"
 
-PINS_FILTER="$(dirname "${BASH_SOURCE[0]}")/../shared/linked-to-pins.jq"
-
 registry_path="/registries/${PACKAGE_NAME}"
 edition_path="${registry_path}/editions/${PACKAGE_VERSION}"
 version_path="/packages/${PACKAGE_NAME}/versions/${PACKAGE_VERSION}"
 shown_edition="${PACKAGE_NAME}/${PACKAGE_VERSION}"
 
 check_inputs() {
-  require_match package_name "${PACKAGE_NAME}" '^[A-Za-z][A-Za-z0-9.]*[A-Za-z0-9]$' "an R package name"
-  require_match package_version "${PACKAGE_VERSION}" '^[0-9]+([.-][0-9]+)+$' "an R package version"
+  require_package_name package_name "${PACKAGE_NAME}"
+  require_package_version package_version "${PACKAGE_VERSION}"
   require_match retry_count "${RETRY_COUNT}" '^[1-9][0-9]*$' "a positive integer"
   PLATFORM_IDS="${PLATFORM_IDS//[[:space:]]/}"
   require_match platform_ids "${PLATFORM_IDS}" '^(all|[0-9]+(,[0-9]+)*)$' \
@@ -62,7 +60,7 @@ edition_exists() {
 # Writes the create body, holding everything about it that can be checked
 # before the edition exists.
 build_body() {
-  local platforms_file="${work_dir}/platforms" pins_file="${work_dir}/pins" body_file="$1"
+  local platforms_file="${work_dir}/platforms" body_file="$1"
 
   request GET /platforms
   if [ "${response_status}" != "200" ]; then
@@ -81,19 +79,9 @@ build_body() {
     fail "platform_ids names platforms PRISM does not have: ${unknown}. Nothing was created."
   fi
 
-  request GET "${version_path}/archives"
-  if [ "${response_status}" != "200" ]; then
-    fail "Could not read what PRISM holds of ${PACKAGE_NAME} ${PACKAGE_VERSION}: $(describe_response). Nothing was created."
-  fi
-  jq --argjson r_versions "$(jq -c '[.found[].r_version]' "${platforms_file}")" \
-    -f "${PINS_FILTER}" "${response_file}" > "${pins_file}" 2> /dev/null \
-    || fail "PRISM's list of archives for ${PACKAGE_NAME} ${PACKAGE_VERSION} could not be read. Nothing was created."
-  local conflicts
-  conflicts=$(jq -r '.conflicts
-    | map("R \(.r_version): " + (.hashes | map("\(.hash) (\(.binaries | join(", ")))") | join(", ")))
-    | join("; ")' "${pins_file}")
-  if [ -n "${conflicts}" ]; then
-    fail "The binaries of ${PACKAGE_NAME} ${PACKAGE_VERSION} were built against different versions of the packages it links to, and an edition can pin only one linked_to_hash per R version. $(escaped "${conflicts}"). Nothing was created."
+  read_pins "${PACKAGE_NAME}" "${PACKAGE_VERSION}" "$(jq -c '[.found[].r_version]' "${platforms_file}")"
+  if [ -n "${pins_problem}" ]; then
+    fail "${pins_problem}. Nothing was created."
   fi
 
   jq -n --arg name "${PACKAGE_NAME}" --arg version "${PACKAGE_VERSION}" --arg ids "${PLATFORM_IDS}" \

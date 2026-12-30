@@ -5,8 +5,6 @@ import { parse } from 'yaml';
 
 // The deploy split keeps the PRISM token and the archive handling in different
 // jobs. These hold prepare-prism and upload-prism to their sides of that line.
-// They are apart from action-run-scripts.test.js because that file is shared
-// with the deploy-prism branch, which has neither action.
 
 const root = import.meta.dirname;
 const read = file => fs.readFileSync(path.join(root, file), 'utf8');
@@ -29,6 +27,12 @@ describe('the deploy split', () => {
     it('knows which files each action ships', () => {
         expect(shipped('prepare-prism')).toEqual(['prepare-prism/action.yml', 'prepare-prism/prepare-binaries.js', 'prepare-prism/prepare.js']);
         expect(shipped('upload-prism')).toEqual(['upload-prism/action.yml', 'upload-prism/check-inventory.jq', 'upload-prism/upload.sh']);
+    });
+
+    it('leaves no single-job path beside it', () => {
+        expect(steps('deploy-prism').map(step => step.id)).toEqual(['retired']);
+        expect(mentions(['upload-prism/upload.sh', 'upload-prism/action.yml'], /UPLOAD_MODE|legacy/g)).toEqual([]);
+        expect(read('prepare-prism/prepare-binaries.js')).not.toMatch(/require\.main|process\.argv/);
     });
 
     it('prepare-prism declares no credential input', () => {

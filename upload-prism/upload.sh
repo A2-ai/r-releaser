@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
 #
-# Uploads release assets to PRISM. Every input comes from the environment:
+# Uploads a directory prepared by prepare-prism to PRISM. Every input comes
+# from the environment:
 #
-#   UPLOAD_MODE     where the file list and each file's routing come from:
-#                   legacy (the directory and manifest.json) or inventory
-#                   (prepared-inventory.json, checked against the directory)
-#   UPLOAD_DIR      directory holding the assets and manifest.json
+#   UPLOAD_DIR      directory holding prepared-inventory.json, manifest.json
+#                   and the files the inventory names
 #   PRISM_API_URL   base URL of the PRISM API
 #   AUTH_TOKEN      bearer token
 #   RETRY_COUNT     maximum upload attempts per file
@@ -25,36 +24,9 @@ MANIFEST="${UPLOAD_DIR}/manifest.json"
 INVENTORY="${UPLOAD_DIR}/prepared-inventory.json"
 INVENTORY_CHECKS="$(dirname "${BASH_SOURCE[0]}")/check-inventory.jq"
 
-# A mode is two functions. <mode>_list_files appends the names to upload to
-# upload_names. <mode>_route sets route_type, route_package, route_version,
-# route_os and route_no_sys_deps ("true", "false" or "absent") for one name.
-
-# Legacy mode uploads every regular file in the directory except manifest.json
-# and routes each by its manifest entry. A file with no entry, or a lookup that
-# fails, is uploaded as a package with no flags.
-legacy_list_files() {
-  local file file_name
-  for file in "${UPLOAD_DIR}"/*; do
-    [ -f "${file}" ] || continue
-    file_name="$(basename "${file}")"
-    if [ "${file_name}" != "manifest.json" ]; then
-      upload_names+=("${file_name}")
-    fi
-  done
-}
-
-legacy_route() {
-  local file_name="$1"
-  route_type=$(jq -r --arg f "${file_name}" '.[$f].type // empty' "${MANIFEST}" 2>/dev/null || true)
-  route_package=$(jq -r --arg f "${file_name}" '.[$f].package // empty' "${MANIFEST}" 2>/dev/null || true)
-  route_version=$(jq -r --arg f "${file_name}" '.[$f].version // empty' "${MANIFEST}" 2>/dev/null || true)
-  route_os=$(jq -r --arg f "${file_name}" '.[$f].os // empty' "${MANIFEST}" 2>/dev/null || true)
-  route_no_sys_deps=$(jq -r --arg f "${file_name}" 'if .[$f] | has("no_sys_deps") then .[$f].no_sys_deps | tostring else "absent" end' "${MANIFEST}" 2>/dev/null || echo "absent")
-}
-
-# Inventory mode uploads exactly the files prepared-inventory.json names and
-# routes each by the entry recorded there. inventory_check exits before any
-# request unless the directory is what the inventory describes.
+# Exactly the files prepared-inventory.json names are uploaded, each routed by
+# the entry recorded there. inventory_check exits before any request unless the
+# directory is what the inventory describes.
 inventory_names=()
 
 inventory_check() {
@@ -151,11 +123,9 @@ inventory_check() {
   fi
 }
 
-inventory_list_files() {
-  upload_names+=("${inventory_names[@]}")
-}
-
-inventory_route() {
+# Sets route_type, route_package, route_version, route_os and
+# route_no_sys_deps ("true", "false" or "absent") for one name.
+route() {
   local entry
   entry=$(jq -c --arg f "$1" '.files[$f].entry' "${INVENTORY}") || return 1
   route_type=$(jq -r '.type' <<< "${entry}") || return 1
@@ -165,21 +135,7 @@ inventory_route() {
   route_no_sys_deps=$(jq -r 'if has("no_sys_deps") then .no_sys_deps | tostring else "absent" end' <<< "${entry}") || return 1
 }
 
-case "${UPLOAD_MODE}" in
-  legacy)
-    list_files=legacy_list_files
-    route=legacy_route
-    ;;
-  inventory)
-    inventory_check
-    list_files=inventory_list_files
-    route=inventory_route
-    ;;
-  *)
-    echo "::error::Unknown UPLOAD_MODE '${UPLOAD_MODE}'"
-    exit 1
-    ;;
-esac
+inventory_check
 
 # Retry policy:
 # - 2xx: success
@@ -256,7 +212,7 @@ post_file() {
 upload_file() {
   local file_name="$1"
 
-  if ! "${route}" "${file_name}"; then
+  if ! route "${file_name}"; then
     echo "::error::Could not read the routing fields for ${file_name}"
     return 1
   fi
@@ -268,10 +224,6 @@ upload_file() {
   local url="${PRISM_API_URL}/packages"
   local params=""
   if [ "${route_type}" = "docs" ]; then
-    if [ -z "${route_package}" ] || [ -z "${route_version}" ]; then
-      echo "::error::Docs entry ${file_name} has no package/version in manifest.json"
-      return 1
-    fi
     url="${PRISM_API_URL}/documents/${route_package}/versions/${route_version}"
   elif [ "${NO_SYS_DEPS}" = "true" ]; then
     # declare linux binaries as portable, but only when build-bin's
@@ -306,13 +258,10 @@ fi
 uploaded_count=0
 failed_count=0
 uploaded_assets_file="$(mktemp)"
-upload_names=()
-"${list_files}"
 
 echo "::group::Upload assets (package: ${PACKAGE_NAME})"
 
-# The + expansion keeps an empty list from tripping set -u on bash before 4.4.
-for file_name in ${upload_names[@]+"${upload_names[@]}"}; do
+for file_name in "${inventory_names[@]}"; do
   echo "Uploading ${file_name}..."
   if upload_file "${file_name}"; then
     uploaded_count=$((uploaded_count + 1))

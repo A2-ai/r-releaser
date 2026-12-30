@@ -73,7 +73,6 @@ runs:
         PACKAGE_NAME: ${{ inputs.package_name }}
         NO_SYS_DEPS: ${{ inputs.no_sys_deps }}
         FORCE: ${{ inputs.force }}
-        UPLOAD_MODE: inventory
       run: |
         set -euo pipefail
         bash "${GITHUB_ACTION_PATH}/upload.sh"

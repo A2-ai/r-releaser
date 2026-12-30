@@ -9,7 +9,6 @@ import { tarGz, zip } from './archive-fixtures.js';
 import { runAgainstStub, hasTools } from '../upload-prism/stub-prism.js';
 
 const SCRIPT = path.join(import.meta.dirname, 'prepare.js');
-const LEGACY_SCRIPT = path.join(import.meta.dirname, 'prepare-binaries.js');
 const UPLOAD_SCRIPT = path.join(import.meta.dirname, '..', 'upload-prism', 'upload.sh');
 
 // Rewriting a binary runs tar, unzip and zip, which differ between systems.
@@ -111,7 +110,6 @@ function uploadPrepared(preparedDir, env = {}) {
     return runAgainstStub({
         argv: ['bash', UPLOAD_SCRIPT],
         env: {
-            UPLOAD_MODE: 'inventory',
             UPLOAD_DIR: preparedDir,
             PRISM_API_URL: '{API}',
             AUTH_TOKEN: 'secret-token',
@@ -410,26 +408,6 @@ describe.skipIf(!canUpload)('upload-prism, given what prepare.js prepared,', () 
         expect(result.stdout).toContain('::error::prepared_dir does not directly hold a readable prepared-inventory.json');
         expect(result.requests).toEqual([]);
         expect(result.status).toBe(1);
-    });
-});
-
-describe('prepare-binaries.js, as deploy-prism runs it,', () => {
-    it('writes no prepared inventory', () => {
-        stage([SOURCE, DOCS]);
-        const result = runPrepare({ script: LEGACY_SCRIPT, argv: [assets] });
-
-        expect(result.status).toBe(0);
-        expect(fs.readdirSync(assets).sort()).toEqual([SOURCE, DOCS, 'manifest.json'].sort());
-    });
-
-    it.skipIf(!onLinux)('rewrites binaries and deletes skipped ones as before, still with no inventory', () => {
-        stage([SOURCE, LINUX, WINDOWS]);
-        const result = runPrepare({ script: LEGACY_SCRIPT, argv: [assets], skip: 'windows' });
-
-        expect(result.status).toBe(0);
-        expect(result.stdout).toContain(`Skipping ${WINDOWS}: matched skip rule "windows"; removed from upload set`);
-        expect(fs.readdirSync(assets).sort()).toEqual([SOURCE, LINUX, 'manifest.json'].sort());
-        expect(fs.readFileSync(inAssets(LINUX)).equals(ASSETS[LINUX].bytes)).toBe(false);
     });
 });
 

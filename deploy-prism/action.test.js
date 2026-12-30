@@ -1,87 +1,42 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { parse } from 'yaml';
-import { runAgainstStub, hasTools, stepEnv } from '../upload-prism/stub-prism.js';
 
 const actionDir = import.meta.dirname;
-const action = parse(fs.readFileSync(path.join(actionDir, 'action.yml'), 'utf8'));
-const uploadStep = action.runs.steps.find(step => step.id === 'upload');
+const text = fs.readFileSync(path.join(actionDir, 'action.yml'), 'utf8');
+const action = parse(text);
 
-const toolsAvailable = hasTools('bash', 'curl', 'jq');
+// What the last version that did the deployment took, so a workflow written
+// for it gets the retirement message and no warning about an unknown input.
+const FORMER_INPUTS = ['prism_api_url', 'auth_token', 'release_tag', 'package_name', 'retry_count', 'dry_run', 'skip', 'no_sys_deps', 'force'];
 
-let runnerTemp;
-beforeEach(() => {
-    runnerTemp = fs.mkdtempSync(path.join(os.tmpdir(), 'deploy-prism-test-'));
-});
-afterEach(() => {
-    fs.rmSync(runnerTemp, { recursive: true, force: true });
-});
+describe('deploy-prism, retired,', () => {
+    it('is one step that fails naming its replacement', () => {
+        expect(action.runs.steps).toHaveLength(1);
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'deploy-prism-test-'));
+        try {
+            const script = path.join(dir, 'step.sh');
+            fs.writeFileSync(script, action.runs.steps[0].run);
+            const result = spawnSync('bash', ['--noprofile', '--norc', '-e', '-o', 'pipefail', script], { encoding: 'utf8', env: { PATH: process.env.PATH } });
 
-describe.skipIf(!toolsAvailable)('deploy-prism upload step', () => {
-    it('uploads the downloaded assets through upload.sh with the action inputs', async () => {
-        const linux = 'pkg_1.0.0_linux_alma8_x64_4.4.tar.gz';
-        const source = 'pkg_1.0.0.tar.gz';
-        const assets = path.join(runnerTemp, 'deploy-release-assets');
-        fs.mkdirSync(assets);
-        fs.writeFileSync(path.join(assets, source), 'source bytes');
-        fs.writeFileSync(path.join(assets, linux), 'binary bytes');
-        fs.writeFileSync(path.join(assets, 'manifest.json'), JSON.stringify({
-            [source]: { package: 'pkg', version: '1.0.0', type: 'source', needs_compilation: true },
-            [linux]: {
-                package: 'pkg',
-                version: '1.0.0',
-                type: 'binary',
-                os: 'linux',
-                os_codename: 'alma8',
-                arch: 'x64',
-                r_version: '4.4',
-                linked_to: {},
-                no_sys_deps: true,
-            },
-        }));
-        const script = path.join(runnerTemp, 'upload-step.sh');
-        fs.writeFileSync(script, uploadStep.run);
-
-        const result = await runAgainstStub({
-            argv: ['bash', '--noprofile', '--norc', '-e', '-o', 'pipefail', script],
-            env: {
-                ...stepEnv(uploadStep, {
-                    prism_api_url: '{API}',
-                    auth_token: 'input-token',
-                    retry_count: '2',
-                    package_name: '',
-                    no_sys_deps: 'true',
-                    force: 'true',
-                }),
-                RUNNER_TEMP: runnerTemp,
-                GITHUB_ACTION_PATH: actionDir,
-                GITHUB_REPOSITORY: 'A2-ai/pkg',
-            },
-            respond: (_, index) => (index === 0 ? { status: 503 } : { status: 200 }),
-        });
-
-        expect(result.stderr).toBe('');
-        expect(result.requests.map(r => [r.url, r.filename, r.authorization, r.body])).toEqual([
-            ['/api/packages', source, 'Bearer input-token', 'source bytes'],
-            ['/api/packages', source, 'Bearer input-token', 'source bytes'],
-            ['/api/packages?no_sys_deps=true&force=true', linux, 'Bearer input-token', 'binary bytes'],
-        ]);
-        expect(result.stdout).toContain(`Attempt 2/2 for ${source}`);
-        expect(result.outputs).toEqual({
-            'uploaded-count': '2',
-            'failed-count': '0',
-            'uploaded-assets': JSON.stringify([source, linux]),
-        });
-        expect(result.status).toBe(0);
+            expect(result.status).toBe(1);
+            expect(result.stdout).toMatch(/^::error::The deploy-prism action is retired\. .*prepare-prism and upload-prism\.\n$/);
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
     });
 
-    it('maps every action output to the upload step', () => {
-        expect(Object.fromEntries(Object.entries(action.outputs).map(([name, output]) => [name, output.value]))).toEqual({
-            'uploaded-count': '${{ steps.upload.outputs.uploaded-count }}',
-            'failed-count': '${{ steps.upload.outputs.failed-count }}',
-            'uploaded-assets': '${{ steps.upload.outputs.uploaded-assets }}',
-        });
+    it('still accepts every input it used to take, requiring none', () => {
+        expect(Object.keys(action.inputs)).toEqual(FORMER_INPUTS);
+        expect(Object.values(action.inputs).filter(input => input.required !== false)).toEqual([]);
+    });
+
+    it('reads no input, token or file, and has no output', () => {
+        expect(text.match(/\$\{\{|\benv:|\bGH_TOKEN\b|GITHUB_ACTION_PATH|\buses:/g) || []).toEqual([]);
+        expect(action.outputs).toBeUndefined();
+        expect(fs.readdirSync(actionDir).sort()).toEqual(['action.test.js', 'action.yml']);
     });
 });

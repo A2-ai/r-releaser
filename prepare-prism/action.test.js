@@ -91,11 +91,6 @@ describe('prepare-prism action', () => {
         expect(action.inputs.require_digests.default).toBe('false');
     });
 
-    it('describes skip as deploy-prism does', () => {
-        const deployPrism = parse(fs.readFileSync(path.join(actionDir, '..', 'deploy-prism', 'action.yml'), 'utf8'));
-        expect(action.inputs.skip).toEqual(deployPrism.inputs.skip);
-    });
-
     it('outputs prepared_dir from its one step', () => {
         expect(action.outputs).toEqual({
             prepared_dir: { description: expect.any(String), value: '${{ steps.prepare.outputs.prepared_dir }}' },

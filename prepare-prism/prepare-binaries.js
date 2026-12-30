@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 'use strict';
 
 const fs = require('node:fs');
@@ -6,7 +5,6 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const os = require('node:os');
 const { updateDescription } = require('../shared/description');
-const { validateManifest } = require('../shared/manifest-schema');
 const { linux_id_map: LINUX_ID_MAP, codename_aliases: CODENAME_ALIASES } = require('../shared/platforms.json');
 
 const MANAGED_FIELDS = ['OS', 'Arch', 'LinkedTo'];
@@ -339,38 +337,6 @@ function prepareBinaries(downloadDir, manifest, skipRules) {
         }
     }
     return { transformed, skipped };
-}
-
-function main() {
-    const downloadDir = process.argv[2];
-    if (!downloadDir) {
-        console.error('Usage: prepare-binaries.js <download-dir>');
-        process.exit(1);
-    }
-
-    const manifestPath = path.join(downloadDir, 'manifest.json');
-    if (!fs.existsSync(manifestPath)) {
-        console.error(`manifest.json not found in ${downloadDir}`);
-        process.exit(1);
-    }
-
-    const skipRules = parseSkipRules(process.env.SKIP_RULES);
-    if (skipRules.length > 0) {
-        console.log(`Skip rules: ${skipRules.map(tokens => tokens.join('+')).join(', ')}`);
-    }
-
-    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-    const problems = validateManifest(manifest);
-    if (problems.length > 0) {
-        console.error(`manifest.json is invalid:\n${problems.join('\n')}`);
-        process.exit(1);
-    }
-    console.log(`Processing ${Object.keys(manifest).length} manifest entries...`);
-    prepareBinaries(downloadDir, manifest, skipRules);
-}
-
-if (require.main === module) {
-    main();
 }
 
 module.exports = {

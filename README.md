@@ -5,10 +5,10 @@ GitHub Actions for building R packages into source tarballs and platform binarie
 These actions are consumed by the workflow templates in [A2-ai/r-package-workflows](https://github.com/A2-ai/r-package-workflows). A typical release run sequences them as:
 
 ```
-build-src ──► build-bin (once per platform) ──► merge-manifests ──► deploy-prism ──► create-edition / update-edition
+build-src ──► build-bin (once per platform) ──► merge-manifests ──► prepare-prism ──► upload-prism ──► create-edition / update-edition
 ```
 
-Deployment has two forms. `deploy-prism` does it in one job. `prepare-prism` and `upload-prism` split it across two, so that the job holding the PRISM token never opens an archive:
+Deployment is split across two jobs, so that the job holding the PRISM token never opens an archive:
 
 ```
 ... ──► merge-manifests ──► prepare-prism (no token) ──► upload-prism (token) ──► create-edition / update-edition
@@ -59,7 +59,7 @@ Outputs: `tarball_path`, `tarball_name`, `manifest_path`, `linking_to_deps` (JSO
 
 Runs `R CMD INSTALL --build` on the source tarball, names the product `{pkg}_{ver}_{platform}_{arch}_{rminor}{ext}`, resolves each `LinkingTo` dependency's version from the installed library, and **merges** a `binary` entry into the manifest (an existing manifest at `manifest_path` is preserved, not overwritten).
 
-The platform tag embeds the `/etc/os-release` `ID` plus major version (e.g. `linux_almalinux8`). Building on a distro that is not listed in [`shared/platforms.json`](shared/platforms.json) fails immediately, because `deploy-prism` would be unable to map the binary later.
+The platform tag embeds the `/etc/os-release` `ID` plus major version (e.g. `linux_almalinux8`). Building on a distro that is not listed in [`shared/platforms.json`](shared/platforms.json) fails immediately, because `prepare-prism` would be unable to map the binary later.
 
 On linux, every shared object in the installed package is verified against the [portability contract](docs/portability-contract.md) (a static `readelf` read of `DT_NEEDED`), and the result is recorded in the manifest as `no_sys_deps`, alongside the highest required `GLIBC_` version as `glibc_max`. When verification cannot run, a claimed build fails and an unclaimed build warns and records neither field.
 
@@ -96,13 +96,7 @@ Collects per-job manifests (uploaded as workflow artifacts) from `manifest_dir` 
 
 ### deploy-prism
 
-The single-job deployment path, kept for workflows that have not moved to [`prepare-prism`](#prepare-prism) and [`upload-prism`](#upload-prism). It unpacks and repacks archives in the job that holds the PRISM token, which is what the split avoids. Its inputs, outputs and behaviour are unchanged.
-
-Downloads all assets of a GitHub Release, validates `manifest.json` (which must be one of the assets), rewrites each binary's embedded `DESCRIPTION` with canonical `OS`/`Arch`/`LinkedTo` fields, and uploads every asset to `{prism_api_url}/packages`. Assets whose manifest entry is a `docs` entry go to `{prism_api_url}/documents/{package}/versions/{version}` instead, with the same raw `application/octet-stream` body (`no_sys_deps`/`force` never apply to them); an asset with no manifest entry is still posted to `/packages`. Retries 429/5xx/network errors with doubling backoff; 409 responses count as idempotent success (a `covered_by_existing` 409 warns and can be resolved with `force: true` alongside `no_sys_deps`).
-
-Key inputs: `prism_api_url`, `auth_token`, `release_tag` (required); `package_name`, `retry_count`, `dry_run`, `skip` (comma-OR/plus-AND rules over os/os_codename/r_version), `no_sys_deps`, `force`.
-
-`?no_sys_deps=true` is sent only when the `no_sys_deps` input is true **and** the asset's manifest entry records `no_sys_deps: true` from build-bin's verifier; a manifest recording `false` or lacking the field (older build-bin, or build-time verification could not run) warns and uploads unflagged.
+Retired. It deployed in a single job, unpacking archives beside the PRISM token. The action now fails at once with a message naming its replacement, [`prepare-prism`](#prepare-prism) followed by [`upload-prism`](#upload-prism). A workflow that still calls it has to be regenerated with the current gh-prism.
 
 ### prepare-prism
 
@@ -112,15 +106,15 @@ In order, it:
 
 1. Validates `manifest.json`.
 2. Checks the directory against the manifest before changing anything: every entry has a file, every other file has an entry, each is a regular file with no other link, and each recorded `sha256` matches.
-3. Rewrites each binary's embedded `DESCRIPTION` and deletes the binaries a `skip` rule matches, with the same code and archive checks as `deploy-prism`.
+3. Rewrites each binary's embedded `DESCRIPTION` and deletes the binaries a `skip` rule matches.
 4. Writes [`prepared-inventory.json`](#the-prepared-inventory) last, so a run that stops part-way leaves a directory `upload-prism` refuses.
 
-The directory is prepared in place. Like `deploy-prism`, it reads archive listings as GNU tar and Info-ZIP print them, so it runs on Linux runners.
+The directory is prepared in place. It reads archive listings as GNU tar and Info-ZIP print them, so it runs on Linux runners.
 
 | Input | Default | Notes |
 |---|---|---|
 | `assets_dir` | required | Directory that directly holds `manifest.json` and every asset it names, and nothing else |
-| `skip` | — | Skip rules, as for `deploy-prism` |
+| `skip` | — | Comma-separated skip rules. Tokens joined with `+` must all match; a binary is skipped when any rule matches. Tokens match a manifest entry's `os`, `os_codename` or `r_version`, e.g. `windows+4.3, ubuntu22` |
 | `require_digests` | `false` | `true` fails when a manifest entry records no `sha256`. With `false`, an entry without one is not compared; an entry that records one is always compared |
 
 Output: `prepared_dir`, the absolute path of the prepared directory.
@@ -138,9 +132,11 @@ Before any request it checks the directory against `prepared-inventory.json` and
 - a file the inventory does not name, a named file that is missing, and a file whose `sha256` differs from the inventory's;
 - an inventory that disagrees with the manifest, or that names nothing to upload.
 
-It then uploads each file the inventory names, routed by the entry recorded there, with the same endpoints, `no_sys_deps`/`force` rules, retries and 409 handling as `deploy-prism`. Any failure exits non-zero.
+It then uploads each file the inventory names, routed by the entry recorded there, as a raw `application/octet-stream` body. Source and binary assets go to `{prism_api_url}/packages`; `docs` assets go to `{prism_api_url}/documents/{package}/versions/{version}`. 429, 5xx and network errors are retried with doubling backoff, and a 409 counts as uploaded. Any failure exits non-zero.
 
-Key inputs: `prism_api_url`, `auth_token`, `prepared_dir` (required); `package_name`, `retry_count`, `no_sys_deps`, `force`. Outputs: `uploaded-count`, `failed-count`, `uploaded-assets`, as for `deploy-prism`.
+`?no_sys_deps=true` is sent only for a linux binary, when the `no_sys_deps` input is true **and** the entry records `no_sys_deps: true` from build-bin's verifier; an entry recording `false` or lacking the field warns and uploads unflagged. `force` adds `force=true` to those requests and has no effect without `no_sys_deps`.
+
+Key inputs: `prism_api_url`, `auth_token`, `prepared_dir` (required); `package_name`, `retry_count`, `no_sys_deps`, `force`. Outputs: `uploaded-count`, `failed-count`, `uploaded-assets`.
 
 `prepared_dir` must be the directory that directly holds `prepared-inventory.json`. When the prepared directory reaches this job as a workflow artifact, check where the download step put it: it can be a subdirectory named after the artifact.
 
@@ -154,7 +150,7 @@ GET-modify-PUT of an existing **mutable** edition: bumps this package's version,
 
 ## The manifest
 
-`manifest.json` is a JSON object keyed by release-asset filename, defined by [`shared/schemas/manifest.schema.json`](shared/schemas/manifest.schema.json) and validated at merge and deploy time by the dependency-free checker in [`shared/manifest-schema.js`](shared/manifest-schema.js). Source entries carry provenance metadata (`GitOrigin`, `GitSHA`, `PrismRemote*`); binary entries carry `os`, `os_codename`, `arch`, `r_version`, and `linked_to`, plus the optional portability fields `no_sys_deps` and `glibc_max` on linux builds; docs entries are just `package`, `version`, and `type: "docs"`, which is how deploy-prism knows to route the asset to the docs endpoint. Every entry also carries `sha256`, the digest of the file as the build action wrote it; manifests from versions that did not record it have none.
+`manifest.json` is a JSON object keyed by release-asset filename, defined by [`shared/schemas/manifest.schema.json`](shared/schemas/manifest.schema.json) and validated at merge and deploy time by the dependency-free checker in [`shared/manifest-schema.js`](shared/manifest-schema.js). Source entries carry provenance metadata (`GitOrigin`, `GitSHA`, `PrismRemote*`); binary entries carry `os`, `os_codename`, `arch`, `r_version`, and `linked_to`, plus the optional portability fields `no_sys_deps` and `glibc_max` on linux builds; docs entries are just `package`, `version`, and `type: "docs"`, which is how [`upload-prism`](#upload-prism) knows to route the asset to the docs endpoint. Every entry also carries `sha256`, the digest of the file as the build action wrote it; manifests from versions that did not record it have none.
 
 Releases built before the build actions recorded `sha256` stay as they are. Their manifests carry no digests, so a workflow that sets `require_digests: true` does not deploy them, and that requirement is not relaxed for them. Maintainers are not asked to rebuild or re-release them.
 

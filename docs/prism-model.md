@@ -4,7 +4,7 @@ PRISM is A2-ai's R package manager. Nothing in this repo owns PRISM's API, but t
 
 ## Packages
 
-Uploaded artifacts (source tarballs and platform binaries) live in a flat package store. `deploy-prism` POSTs each release asset to `POST {api}/packages` with a bearer token, `Content-Type: application/octet-stream`, and an `X-Filename` header. PRISM identifies binaries by the metadata embedded in their `DESCRIPTION` (`OS`, `Arch`, `LinkedTo`) — which is why `prepare-binaries.js` rewrites those fields before upload, mapping manifest values to PRISM's vocabulary (`alma8` → `almalinux 8`, `x64` → `x86_64`, `linked_to` → `Rcpp (== 1.0.11), ...`).
+Uploaded artifacts (source tarballs and platform binaries) live in a flat package store. `upload-prism` POSTs each source and binary asset to `POST {api}/packages` (docs assets go to a separate endpoint, described under [`upload-prism`](../README.md#upload-prism)) with a bearer token, `Content-Type: application/octet-stream`, and an `X-Filename` header. PRISM identifies binaries by the metadata embedded in their `DESCRIPTION` (`OS`, `Arch`, `LinkedTo`) — which is why `prepare-binaries.js` rewrites those fields before upload, mapping manifest values to PRISM's vocabulary (`alma8` → `almalinux 8`, `x64` → `x86_64`, `linked_to` → `Rcpp (== 1.0.11), ...`).
 
 A 409 on upload means the package (or a covering equivalent) is already present and is treated as success. `?no_sys_deps=true` (linux binaries only) tells PRISM the binary was built without system dependency resolution; `&force=true` may accompany it to replace an existing covering package.
 

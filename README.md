@@ -132,11 +132,28 @@ Before any request it checks the directory against `prepared-inventory.json` and
 - a file the inventory does not name, a named file that is missing, and a file whose `sha256` differs from the inventory's;
 - an inventory that disagrees with the manifest, or that names nothing to upload.
 
-It then uploads each file the inventory names, routed by the entry recorded there, as a raw `application/octet-stream` body. Source and binary assets go to `{prism_api_url}/packages`; `docs` assets go to `{prism_api_url}/documents/{package}/versions/{version}`. 429, 5xx and network errors are retried with doubling backoff, and a 409 counts as uploaded. Any failure exits non-zero.
+It then uploads each file the inventory names, routed by the entry recorded there, as a raw `application/octet-stream` body, against PRISM's unified API (`prism_api_url` ends in `/api/v1`). Source and binary assets go to `{prism_api_url}/packages`; `docs` assets go to `{prism_api_url}/packages/{package}/versions/{version}/docs`. Sources are sent first, then binaries, then docs, by name within each.
+
+What PRISM answers decides the outcome of each asset:
+
+| Response | Asset | Outcome | Output |
+|---|---|---|---|
+| 201 | any | stored | `stored-assets` |
+| 200 | source, binary | PRISM already holds the same content | `unchanged-assets` |
+| 200 | docs | failure: PRISM answers 201 whenever it stores docs | |
+| 409 `covered_by_existing` | binary | not stored: a lower-glibc `no_sys_deps` archive covers it (warning) | `covered-assets` |
+| 409 `checksum_mismatch` | binary | not stored: PRISM holds a different archive and keeps it (warning naming both hashes) | `kept-existing-assets` |
+| 409 `checksum_mismatch` | source | failure: PRISM keeps the source already published for that version, so the change has to be published as a new version | |
+| any other 409 | any | failure | |
+| any other 2xx, any 3xx | any | failure, not retried | |
+| any other 4xx | any | failure, showing PRISM's `error` and `message` | |
+| 429, 5xx, no complete response | any | retried with doubling backoff up to `retry_count` attempts, then failure | |
+
+A redirect is never followed, so the token is sent only to `prism_api_url`. A source that fails ends the run: nothing after it is sent. After any other failure the remaining assets are still uploaded. Any failure exits non-zero.
 
 `?no_sys_deps=true` is sent only for a linux binary, when the `no_sys_deps` input is true **and** the entry records `no_sys_deps: true` from build-bin's verifier; an entry recording `false` or lacking the field warns and uploads unflagged. `force` adds `force=true` to those requests and has no effect without `no_sys_deps`.
 
-Key inputs: `prism_api_url`, `auth_token`, `prepared_dir` (required); `package_name`, `retry_count`, `no_sys_deps`, `force`. Outputs: `uploaded-count`, `failed-count`, `uploaded-assets`.
+Key inputs: `prism_api_url`, `auth_token`, `prepared_dir` (required); `package_name`, `retry_count`, `no_sys_deps`, `force`. Outputs: `stored-assets`, `unchanged-assets`, `covered-assets` and `kept-existing-assets` (JSON arrays of file names, one per outcome above); `uploaded-assets` and `uploaded-count` (all four together); `failed-count` (assets not attempted after a failed source are not counted).
 
 `prepared_dir` must be the directory that directly holds `prepared-inventory.json`. When the prepared directory reaches this job as a workflow artifact, check where the download step put it: it can be a subdirectory named after the artifact.
 

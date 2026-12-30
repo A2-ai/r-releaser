@@ -78,6 +78,10 @@ describe.skipIf(!toolsAvailable)('upload-prism upload step', () => {
             'uploaded-count': '1',
             'failed-count': '0',
             'uploaded-assets': JSON.stringify([LINUX]),
+            'stored-assets': JSON.stringify([LINUX]),
+            'unchanged-assets': '[]',
+            'covered-assets': '[]',
+            'kept-existing-assets': '[]',
         });
         expect(result.status).toBe(0);
     });
@@ -104,6 +108,10 @@ describe('upload-prism action', () => {
             'uploaded-count': '${{ steps.upload.outputs.uploaded-count }}',
             'failed-count': '${{ steps.upload.outputs.failed-count }}',
             'uploaded-assets': '${{ steps.upload.outputs.uploaded-assets }}',
+            'stored-assets': '${{ steps.upload.outputs.stored-assets }}',
+            'unchanged-assets': '${{ steps.upload.outputs.unchanged-assets }}',
+            'covered-assets': '${{ steps.upload.outputs.covered-assets }}',
+            'kept-existing-assets': '${{ steps.upload.outputs.kept-existing-assets }}',
         });
     });
 

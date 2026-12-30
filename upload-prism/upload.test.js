@@ -73,8 +73,24 @@ function upload({ env = {}, respond, tools } = {}) {
     });
 }
 
-// Answers successive requests with the given responses, then 200.
-const inTurn = (...responses) => (_, index) => responses[index] || { status: 200 };
+// Answers successive requests with the given responses, then 201.
+const inTurn = (...responses) => (_, index) => responses[index] || { status: 201 };
+
+const outputs = ({ stored = [], unchanged = [], covered = [], keptExisting = [], failed = 0 }) => ({
+    'uploaded-count': String(stored.length + unchanged.length + covered.length + keptExisting.length),
+    'failed-count': String(failed),
+    'uploaded-assets': expect.any(String),
+    'stored-assets': JSON.stringify(stored),
+    'unchanged-assets': JSON.stringify(unchanged),
+    'covered-assets': JSON.stringify(covered),
+    'kept-existing-assets': JSON.stringify(keptExisting),
+});
+
+const conflict = (error, extra = {}) => ({
+    status: 409,
+    body: JSON.stringify({ package: 'pkg', error, message: `${error} happened`, ...extra }),
+});
+const MISMATCH = conflict('checksum_mismatch', { existing_archive_hash: 'aaa111', uploaded_archive_hash: 'bbb222' });
 
 describe.skipIf(!toolsAvailable)('upload.sh requests', () => {
     it('posts a source tarball to /packages with the token, content type, file name and bytes', async () => {
@@ -83,19 +99,16 @@ describe.skipIf(!toolsAvailable)('upload.sh requests', () => {
 
         expect(result.requests).toEqual([post(SOURCE, '/api/packages')]);
         expect(result.status).toBe(0);
-        expect(result.outputs).toEqual({
-            'uploaded-count': '1',
-            'failed-count': '0',
-            'uploaded-assets': JSON.stringify([SOURCE]),
-        });
+        expect(result.outputs).toEqual(outputs({ stored: [SOURCE] }));
+        expect(result.outputs['uploaded-assets']).toBe(JSON.stringify([SOURCE]));
         expect(result.stdout).toContain('::group::Upload assets (package: pkg)');
     });
 
-    it('posts a docs tarball to /documents/{package}/versions/{version} and never flags it', async () => {
+    it('posts a docs tarball to /packages/{package}/versions/{version}/docs and never flags it', async () => {
         prepare({ [DOCS]: DOCS_ENTRY });
         const result = await upload({ env: { NO_SYS_DEPS: 'true', FORCE: 'true' } });
 
-        expect(result.requests).toEqual([post(DOCS, '/api/documents/pkg/versions/1.0.0')]);
+        expect(result.requests).toEqual([post(DOCS, '/api/packages/pkg/versions/1.0.0/docs')]);
         expect(result.status).toBe(0);
     });
 
@@ -123,27 +136,120 @@ describe.skipIf(!toolsAvailable)('upload.sh requests', () => {
         }
     });
 
-    it('counts a 409 as uploaded', async () => {
-        prepare({ [SOURCE]: SOURCE_ENTRY });
-        const result = await upload({ respond: inTurn({ status: 409, body: '{"error":"already_exists"}' }) });
+    it.each([
+        ['a source', SOURCE, SOURCE_ENTRY],
+        ['a binary', MACOS, binary('macos')],
+    ])('reports %s answered with 200 as unchanged', async (_, name, entry) => {
+        prepare({ [name]: entry });
+        const result = await upload({ respond: inTurn({ status: 200 }) });
 
         expect(result.requests).toHaveLength(1);
-        expect(result.stdout).toContain(`::warning::${SOURCE} already exists on server (HTTP 409 already_exists); treating as success.`);
-        expect(result.outputs['uploaded-count']).toBe('1');
+        expect(result.stdout).not.toContain('::warning::');
+        expect(result.outputs).toEqual(outputs({ unchanged: [name] }));
         expect(result.status).toBe(0);
     });
 
-    it('reports a covered_by_existing 409 as not ingested', async () => {
+    it('fails docs answered with 200, without retrying', async () => {
+        prepare({ [DOCS]: DOCS_ENTRY });
+        const result = await upload({ respond: () => ({ status: 200 }) });
+
+        expect(result.requests).toHaveLength(1);
+        expect(result.stdout).toContain(`::error::${DOCS}: PRISM answered HTTP 200 to a docs upload`);
+        expect(result.outputs).toEqual(outputs({ failed: 1 }));
+        expect(result.status).toBe(1);
+    });
+
+    it('reports a covered_by_existing binary as covered', async () => {
         prepare({ [LINUX]: binary('linux', { no_sys_deps: true }) });
         const result = await upload({
             env: { NO_SYS_DEPS: 'true' },
-            respond: inTurn({ status: 409, body: '{"error":"covered_by_existing"}' }),
+            respond: inTurn(conflict('covered_by_existing')),
         });
 
         expect(result.requests).toHaveLength(1);
         expect(result.stdout).toContain(`::warning::${LINUX} was NOT ingested (HTTP 409 covered_by_existing)`);
-        expect(result.outputs['uploaded-count']).toBe('1');
+        expect(result.outputs).toEqual(outputs({ covered: [LINUX] }));
         expect(result.status).toBe(0);
+    });
+
+    it('reports a checksum_mismatch binary as kept by PRISM, naming both hashes', async () => {
+        prepare({ [MACOS]: binary('macos') });
+        const result = await upload({ respond: inTurn(MISMATCH) });
+
+        expect(result.requests).toHaveLength(1);
+        expect(result.stdout).toContain(
+            `::warning::${MACOS} was NOT stored (HTTP 409 checksum_mismatch) - PRISM already holds a different archive for this binary and keeps it (existing_archive_hash aaa111, uploaded_archive_hash bbb222).`
+        );
+        expect(result.outputs).toEqual(outputs({ keptExisting: [MACOS] }));
+        expect(result.status).toBe(0);
+    });
+
+    it('fails a checksum_mismatch source, asks for a new version and sends nothing after it', async () => {
+        prepare({ [SOURCE]: SOURCE_ENTRY, [MACOS]: binary('macos'), [DOCS]: DOCS_ENTRY });
+        const result = await upload({ respond: inTurn(MISMATCH) });
+
+        expect(result.requests).toEqual([post(SOURCE, '/api/packages')]);
+        expect(result.sleeps).toEqual([]);
+        expect(result.stdout).toContain(
+            `::error::${SOURCE} was refused (HTTP 409 checksum_mismatch) - PRISM keeps the source already published for this version and does not replace it (existing_archive_hash aaa111, uploaded_archive_hash bbb222). Publish the change as a new version.`
+        );
+        expect(result.stdout).toContain(`::error::Stopped at ${SOURCE}: nothing more is uploaded once a source fails (2 asset(s) not attempted)`);
+        expect(result.outputs).toEqual(outputs({ failed: 1 }));
+        expect(result.status).toBe(1);
+    });
+
+    it.each([
+        ['a covered_by_existing source', SOURCE, SOURCE_ENTRY, conflict('covered_by_existing'), 'HTTP 409 covered_by_existing - covered_by_existing happened'],
+        ['covered_by_existing docs', DOCS, DOCS_ENTRY, conflict('covered_by_existing'), 'HTTP 409 covered_by_existing - covered_by_existing happened'],
+        ['checksum_mismatch docs', DOCS, DOCS_ENTRY, MISMATCH, 'HTTP 409 checksum_mismatch - checksum_mismatch happened'],
+        ['a binary conflict with another code', MACOS, binary('macos'), conflict('already_exists'), 'HTTP 409 already_exists - already_exists happened'],
+        ['a binary conflict naming no code', MACOS, binary('macos'), { status: 409, body: '{"package":"pkg"}' }, 'HTTP 409 - {"package":"pkg"}'],
+        ['a binary conflict that is not JSON', MACOS, binary('macos'), { status: 409, body: 'covered_by_existing' }, 'HTTP 409 - covered_by_existing'],
+        ['a binary conflict with no body', MACOS, binary('macos'), { status: 409 }, 'HTTP 409 - '],
+    ])('fails %s, without retrying', async (_, name, entry, response, shown) => {
+        prepare({ [name]: entry });
+        const result = await upload({ respond: () => response });
+
+        expect(result.requests).toHaveLength(1);
+        expect(result.sleeps).toEqual([]);
+        expect(result.stdout).toContain(`::error::${name} was refused with a conflict this action does not recognise: ${shown}`);
+        expect(result.outputs).toEqual(outputs({ failed: 1 }));
+        expect(result.status).toBe(1);
+    });
+
+    it.each([202, 204, 206])('fails a %i, without retrying', async status => {
+        prepare({ [MACOS]: binary('macos') });
+        const result = await upload({ respond: () => ({ status }) });
+
+        expect(result.requests).toHaveLength(1);
+        expect(result.sleeps).toEqual([]);
+        expect(result.stdout).toContain(`::error::Non-retryable upload failure for ${MACOS}: HTTP ${status} - `);
+        expect(result.outputs).toEqual(outputs({ failed: 1 }));
+        expect(result.status).toBe(1);
+    });
+
+    it.each([301, 302, 303, 307, 308])('fails a %i without following it, so the token reaches no second origin', async status => {
+        prepare({ [MACOS]: binary('macos') });
+        const result = await upload({
+            respond: (request, _, { elsewhere }) => ({ status, headers: { Location: `${elsewhere}${request.url.slice('/api'.length)}` } }),
+        });
+
+        expect(result.requests).toHaveLength(1);
+        expect(result.elsewhereRequests).toEqual([]);
+        expect(result.sleeps).toEqual([]);
+        expect(result.stdout).toContain(`::error::${MACOS}: PRISM answered with a redirect (HTTP ${status}), which is not followed`);
+        expect(result.outputs).toEqual(outputs({ failed: 1 }));
+        expect(result.status).toBe(1);
+    });
+
+    it('shows the error code and message of a refusal', async () => {
+        prepare({ [MACOS]: binary('macos') });
+        const result = await upload({
+            respond: () => ({ status: 400, body: '{"error":"unknown_os_release","message":"No OS release matches"}' }),
+        });
+
+        expect(result.stdout).toContain(`::error::Non-retryable upload failure for ${MACOS}: HTTP 400 unknown_os_release - No OS release matches`);
+        expect(result.status).toBe(1);
     });
 
     it.each([400, 401, 404, 422])('does not retry a %i', async status => {
@@ -153,7 +259,8 @@ describe.skipIf(!toolsAvailable)('upload.sh requests', () => {
         expect(result.requests).toHaveLength(1);
         expect(result.sleeps).toEqual([]);
         expect(result.stdout).toContain(`::error::Non-retryable upload failure for ${SOURCE}: HTTP ${status} - refused`);
-        expect(result.outputs).toEqual({ 'uploaded-count': '0', 'failed-count': '1', 'uploaded-assets': '[]' });
+        expect(result.outputs).toEqual(outputs({ failed: 1 }));
+        expect(result.outputs['uploaded-assets']).toBe('[]');
         expect(result.status).toBe(1);
     });
 
@@ -180,6 +287,118 @@ describe.skipIf(!toolsAvailable)('upload.sh requests', () => {
         expect(result.status).toBe(0);
     });
 
+    it.each([
+        ['a stored answer', { status: 201 }],
+        ['a recognised conflict', MISMATCH],
+        ['a refusal', { status: 400, body: '{"error":"bad_request","message":"no"}' }],
+    ])('retries %s whose response broke off after the headers', async (_, response) => {
+        prepare({ [MACOS]: binary('macos') });
+        const result = await upload({ respond: inTurn({ ...response, truncated: true }) });
+
+        expect(result.requests.map(r => r.filename)).toEqual([MACOS, MACOS]);
+        expect(result.sleeps).toEqual(['2']);
+        expect(result.stdout).toContain(`::warning::Retryable upload attempt 1 failed for ${MACOS}: no complete response (curl exit `);
+        expect(result.outputs).toEqual(outputs({ stored: [MACOS] }));
+        expect(result.status).toBe(0);
+    });
+
+    it('fails a source whose responses keep breaking off, and sends nothing after it', async () => {
+        prepare({ [SOURCE]: SOURCE_ENTRY, [MACOS]: binary('macos'), [DOCS]: DOCS_ENTRY });
+        const result = await upload({ respond: () => ({ ...MISMATCH, truncated: true }) });
+
+        expect(result.requests.map(r => r.filename)).toEqual([SOURCE, SOURCE, SOURCE]);
+        expect(result.sleeps).toEqual(['2', '4']);
+        expect(result.stdout).toContain(`::error::Failed to upload ${SOURCE} after 3 attempt(s)`);
+        expect(result.stdout).toContain(`::error::Stopped at ${SOURCE}`);
+        expect(result.outputs).toEqual(outputs({ failed: 1 }));
+        expect(result.status).toBe(1);
+    });
+
+    it('does not retry a redirect whose response broke off', async () => {
+        prepare({ [MACOS]: binary('macos') });
+        const result = await upload({ respond: () => ({ status: 302, truncated: true }) });
+
+        expect(result.requests).toHaveLength(1);
+        expect(result.sleeps).toEqual([]);
+        expect(result.stdout).toContain(`::error::${MACOS}: PRISM answered with a redirect (HTTP 302)`);
+        expect(result.status).toBe(1);
+    });
+
+    it.each(['location', 'location-trusted'])('does not follow a redirect when the curl configuration sets %s', async option => {
+        const curlHome = outside('curl-home');
+        fs.mkdirSync(curlHome);
+        fs.writeFileSync(path.join(curlHome, '.curlrc'), `${option}\n`);
+        prepare({ [MACOS]: binary('macos') });
+        const result = await upload({
+            env: { CURL_HOME: curlHome },
+            respond: (_, __, { elsewhere }) => ({ status: 307, headers: { Location: `${elsewhere}/packages` } }),
+        });
+
+        expect(result.requests).toHaveLength(1);
+        expect(result.elsewhereRequests).toEqual([]);
+        expect(result.outputs).toEqual(outputs({ failed: 1 }));
+        expect(result.status).toBe(1);
+    });
+
+    it.each([
+        ['a recognised object followed by text that is not JSON', `${MISMATCH.body}\nnot json`],
+        ['two recognised objects', `${MISMATCH.body}\n${MISMATCH.body}`],
+        ['a recognised object inside an array', `[${MISMATCH.body}]`],
+    ])('fails a binary conflict whose body is %s', async (_, body) => {
+        prepare({ [MACOS]: binary('macos') });
+        const result = await upload({ respond: () => ({ status: 409, body }) });
+
+        expect(result.requests).toHaveLength(1);
+        expect(result.stdout).toContain(`::error::${MACOS} was refused with a conflict this action does not recognise`);
+        expect(result.outputs).toEqual(outputs({ failed: 1 }));
+        expect(result.status).toBe(1);
+    });
+
+    it('fails a binary conflict when the jq that reads it fails', async () => {
+        prepare({ [MACOS]: binary('macos') });
+        const failsReadingAConflict = `for arg in "$@"; do case "$arg" in *covered_by_existing*) exit 5 ;; esac; done`;
+        const result = await upload({ respond: () => MISMATCH, tools: { jq: failsReadingAConflict } });
+
+        expect(result.requests).toHaveLength(1);
+        expect(result.stdout).not.toContain('::warning::');
+        expect(result.outputs).toEqual(outputs({ failed: 1 }));
+        expect(result.status).toBe(1);
+    });
+
+    it('names a hash the conflict does not give as not given', async () => {
+        prepare({ [MACOS]: binary('macos') });
+        const result = await upload({ respond: inTurn(conflict('checksum_mismatch', { uploaded_archive_hash: 'bbb222' })) });
+
+        expect(result.stdout).toContain('(existing_archive_hash not given, uploaded_archive_hash bbb222)');
+        expect(result.outputs).toEqual(outputs({ keptExisting: [MACOS] }));
+    });
+
+    it.each([
+        ['a message', 400, JSON.stringify({ error: 'bad_archive', message: 'bad path a\n::notice::injected\r100%' }), 'HTTP 400 bad_archive - bad path a%0A::notice::injected%0D100%25'],
+        ['a body that is not JSON', 400, 'refused\n::notice::injected', 'HTTP 400 - refused%0A::notice::injected'],
+        ['an unrecognised conflict', 409, '{"error":"other",\n"message":"x\\n::notice::injected"}', 'HTTP 409 other - x%0A::notice::injected'],
+        ['a retried failure', 500, 'boom\n::notice::injected', 'HTTP 500 - boom%0A::notice::injected'],
+    ])('keeps a line break in %s from starting a log line', async (_, status, body, shown) => {
+        prepare({ [MACOS]: binary('macos') });
+        const result = await upload({ env: { RETRY_COUNT: '1' }, respond: () => ({ status, body }) });
+
+        expect(result.stdout).toContain(shown);
+        expect(result.stdout).not.toMatch(/^::notice::/m);
+        expect(result.status).toBe(1);
+    });
+
+    it.each([
+        ['a covered binary', conflict('covered_by_existing', { message: 'a\n::notice::injected' }), '::notice::injected'],
+        ['a kept binary', conflict('checksum_mismatch', { existing_archive_hash: 'a\n::notice::injected', uploaded_archive_hash: '50%' }), 'uploaded_archive_hash 50%25'],
+    ])('keeps a line break in the warning for %s from starting a log line', async (_, response, shown) => {
+        prepare({ [LINUX]: binary('linux') });
+        const result = await upload({ respond: () => response });
+
+        expect(result.stdout).toContain(shown);
+        expect(result.stdout).not.toMatch(/^::notice::/m);
+        expect(result.status).toBe(0);
+    });
+
     it('gives up after RETRY_COUNT attempts', async () => {
         prepare({ [SOURCE]: SOURCE_ENTRY });
         const result = await upload({ env: { RETRY_COUNT: '2' }, respond: () => ({ status: 500, body: 'boom' }) });
@@ -191,18 +410,49 @@ describe.skipIf(!toolsAvailable)('upload.sh requests', () => {
         expect(result.status).toBe(1);
     });
 
-    it('keeps uploading after a failure and exits non-zero', async () => {
-        prepare({ [SOURCE]: SOURCE_ENTRY, [MACOS]: binary('macos') });
-        const result = await upload({ respond: inTurn({ status: 400 }) });
+    it('keeps uploading after a binary or docs failure and exits non-zero', async () => {
+        prepare({ [SOURCE]: SOURCE_ENTRY, [LINUX]: binary('linux'), [MACOS]: binary('macos'), [DOCS]: DOCS_ENTRY });
+        const result = await upload({ respond: inTurn({ status: 201 }, { status: 400 }, { status: 200 }, { status: 400 }) });
 
-        expect(result.requests.map(r => r.filename)).toEqual([SOURCE, MACOS]);
-        expect(result.outputs).toEqual({
-            'uploaded-count': '1',
-            'failed-count': '1',
-            'uploaded-assets': JSON.stringify([MACOS]),
-        });
-        expect(result.stdout).toContain('::error::1 asset(s) failed to upload');
+        expect(result.requests.map(r => r.filename)).toEqual([SOURCE, LINUX, MACOS, DOCS]);
+        expect(result.outputs).toEqual(outputs({ stored: [SOURCE], unchanged: [MACOS], failed: 2 }));
+        expect(result.outputs['uploaded-assets']).toBe(JSON.stringify([SOURCE, MACOS]));
+        expect(result.stdout).toContain('::error::2 asset(s) failed to upload');
+        expect(result.stdout).not.toContain('::error::Stopped at');
         expect(result.status).toBe(1);
+    });
+
+    it.each([
+        ['is refused', { status: 400, body: 'refused' }, 1],
+        ['is still failing after the retries', { status: 500 }, 3],
+        ['is answered with a redirect', { status: 302, headers: { Location: '/api/elsewhere' } }, 1],
+    ])('sends nothing more once a source %s', async (_, response, attempts) => {
+        prepare({ [SOURCE]: SOURCE_ENTRY, [MACOS]: binary('macos'), [DOCS]: DOCS_ENTRY });
+        const result = await upload({ respond: () => response });
+
+        expect(result.requests.map(r => r.filename)).toEqual(Array(attempts).fill(SOURCE));
+        expect(result.stdout).toContain(`::error::Stopped at ${SOURCE}`);
+        expect(result.outputs).toEqual(outputs({ failed: 1 }));
+        expect(result.status).toBe(1);
+    });
+
+    it('uploads sources, then binaries, then docs, by name within each', async () => {
+        const second = { ...SOURCE_ENTRY, package: 'apkg' };
+        prepare({
+            [DOCS]: DOCS_ENTRY,
+            [WINDOWS]: binary('windows'),
+            [SOURCE]: SOURCE_ENTRY,
+            'apkg_1.0.0_docs.tar.gz': { ...DOCS_ENTRY, package: 'apkg' },
+            [LINUX]: binary('linux'),
+            'zpkg_1.0.0.tar.gz': { ...SOURCE_ENTRY, package: 'zpkg' },
+            'apkg_1.0.0.tar.gz': second,
+        });
+        const result = await upload();
+
+        const order = ['apkg_1.0.0.tar.gz', SOURCE, 'zpkg_1.0.0.tar.gz', LINUX, WINDOWS, 'apkg_1.0.0_docs.tar.gz', DOCS];
+        expect(result.requests.map(r => r.filename)).toEqual(order);
+        expect(result.outputs['uploaded-assets']).toBe(JSON.stringify(order));
+        expect(result.status).toBe(0);
     });
 
     it('names the repository in the log when no package name is given', async () => {
@@ -269,11 +519,11 @@ describe.skipIf(!toolsAvailable)('upload.sh inventory', () => {
 
         expect(result.requests).toEqual([
             post(SOURCE, '/api/packages'),
-            post(DOCS, '/api/documents/pkg/versions/1.0.0'),
             post(LINUX, '/api/packages?no_sys_deps=true&force=true'),
             post(LINUX_UNVERIFIED, '/api/packages'),
             post(LINUX_NOT_PORTABLE, '/api/packages'),
             post(MACOS, '/api/packages'),
+            post(DOCS, '/api/packages/pkg/versions/1.0.0/docs'),
         ]);
         expect(result.stdout).toContain(`${LINUX_UNVERIFIED}: no_sys_deps input is true but the manifest has no no_sys_deps field`);
         expect(result.stdout).toContain(`${LINUX_NOT_PORTABLE}: no_sys_deps input is true but build-time verification recorded no_sys_deps=false`);
@@ -514,7 +764,7 @@ describe.skipIf(!toolsAvailable)('upload.sh inventory', () => {
 
     describe('when a tool it runs fails', () => {
         const whenListingFiles = behaviour => [
-            `for arg in "$@"; do [ "$arg" = '.files | keys[]' ] && listing=1; done`,
+            `for arg in "$@"; do case "$arg" in '.files | to_entries'*) listing=1 ;; esac; done`,
             `if [ -n "$listing" ]; then ${behaviour}; fi`,
         ].join('\n');
 
@@ -535,6 +785,7 @@ describe.skipIf(!toolsAvailable)('upload.sh inventory', () => {
         it.each(['jq', 'sha256sum', 'find'])('never reports success after a failed %s call', async tool => {
             const marker = outside('injected');
             let failed = 0;
+            let stoppedAtSource = 0;
             for (let call = 1; ; call++) {
                 fs.rmSync(marker, { force: true });
                 const failsOnThatCall = [
@@ -549,8 +800,13 @@ describe.skipIf(!toolsAvailable)('upload.sh inventory', () => {
                 }
                 failed++;
                 expect(result.status, `${tool} call ${call}`).not.toBe(0);
+                if (result.stdout.includes(`Could not read the routing fields for ${SOURCE}`)) {
+                    stoppedAtSource++;
+                    expect(result.requests, `${tool} call ${call}`).toEqual([]);
+                }
             }
             expect(failed).toBeGreaterThan(0);
+            expect(stoppedAtSource).toBe(tool === 'jq' ? 5 : 0);
         }, 60_000);
     });
 });

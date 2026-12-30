@@ -374,9 +374,9 @@ describe.skipIf(!canUpload)('upload-prism, given what prepare.js prepared,', () 
 
         expect(result.requests.map(r => [r.filename, r.url, r.body === preparedBody(r.filename)])).toEqual([
             [SOURCE, '/api/packages', true],
-            [DOCS, '/api/documents/pkg/versions/1.0.0', true],
             [LINUX, '/api/packages?no_sys_deps=true', true],
             [MACOS, '/api/packages', true],
+            [DOCS, '/api/packages/pkg/versions/1.0.0/docs', true],
         ]);
         expect(result.outputs['uploaded-count']).toBe('4');
         expect(result.status).toBe(0);

@@ -69,7 +69,7 @@
     },
     "docsEntry": {
       "type": "object",
-      "description": "Written by build-docs for the pkgdown site tarball. deploy-prism posts these assets to {prism_api_url}/documents/{package}/versions/{version} instead of /packages.",
+      "description": "Written by build-docs for the pkgdown site tarball. upload-prism posts these assets to {prism_api_url}/packages/{package}/versions/{version}/docs instead of /packages.",
       "required": ["package", "version", "type"],
       "properties": {
         "package": { "$ref": "#/definitions/packageName" },

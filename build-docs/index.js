@@ -5,7 +5,7 @@ const { parseDescriptionFile, updateManifest, withDigest } = require('../shared/
 const { defaultAssetName, buildSite, tarDocs, checkTarballSize } = require('./lib');
 
 // Builds the package's pkgdown site and packs it into a tarball that
-// deploy-prism posts to PRISM's docs endpoint.
+// upload-prism posts to PRISM's docs endpoint.
 try {
     const libraryPath = core.getInput('library');
     const workingDir = core.getInput('working_dir') || '.';

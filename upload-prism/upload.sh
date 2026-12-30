@@ -222,7 +222,7 @@ post_file() {
       409)
         # One parse decides the conflict, and only from a body that is a
         # single JSON object.
-        local verdict kind existing uploaded
+        local verdict kind existing uploaded covering_os covering_glibc
         if ! verdict=$(jq -s -r --arg type "${asset_type}" '
             def shown: if type == "string" and length > 0 then . else "not given" end;
             if length != 1 or (.[0] | type) != "object" then error("not one object") else .[0] end
@@ -231,16 +231,22 @@ post_file() {
                  elif $type == "source" and .error == "checksum_mismatch" then "source-mismatch"
                  else "unrecognised" end),
                 (.existing_archive_hash | shown),
-                (.uploaded_archive_hash | shown) ]
+                (.uploaded_archive_hash | shown),
+                (.covering_os_release
+                  | if type == "object" then [.distribution, .version] | map(strings) | join(" ") else "" end
+                  | shown),
+                (.covering_build_glibc | shown) ]
             | @tsv' <<< "${response_body}" 2> /dev/null); then
           verdict="unrecognised"
         fi
-        IFS=$'\t' read -r kind existing uploaded <<< "${verdict}"
+        IFS=$'\t' read -r kind existing uploaded covering_os covering_glibc <<< "${verdict}"
         local hashes
         hashes="existing_archive_hash $(escaped "${existing}"), uploaded_archive_hash $(escaped "${uploaded}")"
         case "${kind}" in
           covered)
-            echo "::warning::${file_name} was NOT ingested (HTTP 409 covered_by_existing) - a lower-glibc no_sys_deps archive already covers it. Re-run with force=true to ingest anyway. Response: ${shown_body}"
+            # The response is not shown whole: PRISM's message recommends
+            # ?force=true, and being covered is a normal outcome.
+            echo "::warning::${file_name} was NOT ingested (HTTP 409 covered_by_existing) - PRISM already holds a lower-glibc portable binary that covers this upload. No re-upload is needed. Existing binary: OS $(escaped "${covering_os}"), glibc $(escaped "${covering_glibc}"), ${hashes}."
             outcome="covered"
             return 0
             ;;

@@ -91,6 +91,13 @@ const conflict = (error, extra = {}) => ({
     body: JSON.stringify({ package: 'pkg', error, message: `${error} happened`, ...extra }),
 });
 const MISMATCH = conflict('checksum_mismatch', { existing_archive_hash: 'aaa111', uploaded_archive_hash: 'bbb222' });
+const COVERED = conflict('covered_by_existing', {
+    message: 'an existing no_sys_deps archive built on almalinux 8 (glibc 2.28) already covers this build; re-upload with ?force=true to ingest anyway',
+    existing_archive_hash: 'aaa111',
+    uploaded_archive_hash: 'bbb222',
+    covering_build_glibc: '2.28',
+    covering_os_release: { id: 6, distribution: 'almalinux', version: '8', glibc: '2.28', file_ext: 'tar.gz' },
+});
 
 describe.skipIf(!toolsAvailable)('upload.sh requests', () => {
     it('posts a source tarball to /packages with the token, content type, file name and bytes', async () => {
@@ -159,15 +166,28 @@ describe.skipIf(!toolsAvailable)('upload.sh requests', () => {
         expect(result.status).toBe(1);
     });
 
-    it('reports a covered_by_existing binary as covered', async () => {
+    it('reports a covered_by_existing binary as covered, with nothing to do and no mention of force', async () => {
         prepare({ [LINUX]: binary('linux', { no_sys_deps: true }) });
-        const result = await upload({
-            env: { NO_SYS_DEPS: 'true' },
-            respond: inTurn(conflict('covered_by_existing')),
-        });
+        const result = await upload({ env: { NO_SYS_DEPS: 'true' }, respond: inTurn(COVERED) });
 
         expect(result.requests).toHaveLength(1);
-        expect(result.stdout).toContain(`::warning::${LINUX} was NOT ingested (HTTP 409 covered_by_existing)`);
+        expect(result.stdout).toContain(
+            `::warning::${LINUX} was NOT ingested (HTTP 409 covered_by_existing) - PRISM already holds a lower-glibc portable binary that covers this upload. No re-upload is needed. Existing binary: OS almalinux 8, glibc 2.28, existing_archive_hash aaa111, uploaded_archive_hash bbb222.`
+        );
+        expect(result.stdout).not.toMatch(/force/i);
+        expect(result.outputs).toEqual(outputs({ covered: [LINUX] }));
+        expect(result.status).toBe(0);
+    });
+
+    it.each([
+        ['leaves out', {}],
+        ['gives other types for', { covering_os_release: 'almalinux 8', covering_build_glibc: 2.28 }],
+        ['gives nulls in', { covering_os_release: { distribution: null, version: null }, covering_build_glibc: null }],
+    ])('still reports a binary as covered when PRISM %s the covering details', async (_, details) => {
+        prepare({ [LINUX]: binary('linux', { no_sys_deps: true }) });
+        const result = await upload({ env: { NO_SYS_DEPS: 'true' }, respond: inTurn(conflict('covered_by_existing', details)) });
+
+        expect(result.stdout).toContain('Existing binary: OS not given, glibc not given, existing_archive_hash not given, uploaded_archive_hash not given.');
         expect(result.outputs).toEqual(outputs({ covered: [LINUX] }));
         expect(result.status).toBe(0);
     });
@@ -388,7 +408,7 @@ describe.skipIf(!toolsAvailable)('upload.sh requests', () => {
     });
 
     it.each([
-        ['a covered binary', conflict('covered_by_existing', { message: 'a\n::notice::injected' }), '::notice::injected'],
+        ['a covered binary', conflict('covered_by_existing', { covering_os_release: { distribution: 'a\n::notice::injected', version: '8' }, covering_build_glibc: '50%' }), 'glibc 50%25'],
         ['a kept binary', conflict('checksum_mismatch', { existing_archive_hash: 'a\n::notice::injected', uploaded_archive_hash: '50%' }), 'uploaded_archive_hash 50%25'],
     ])('keeps a line break in the warning for %s from starting a log line', async (_, response, shown) => {
         prepare({ [LINUX]: binary('linux') });

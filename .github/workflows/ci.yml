@@ -41,9 +41,10 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Run actionlint
-        uses: docker://rhysd/actionlint:1.7.7
+        uses: raven-actions/actionlint@b2c081142d48083ced1b35912160cab58b91b816 # v2.3.0
         with:
-          args: -color
+          version: 1.7.7
+          flags: -color
 
       - name: Run shellcheck
         run: shellcheck setup-build-env/setup-build-env.sh upload-prism/upload.sh shared/prism-request.sh create-edition/create-edition.sh update-edition/update-edition.sh
